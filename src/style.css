@@ -127,3 +127,4 @@ mark { background: #e0b93e; color: #111; border-radius: 2px; padding: 0 1px; }
 .note { font-size: 0.78rem; color: var(--muted); line-height: 1.6; }
 .help a { color: #7fb0ff; }
 .dlg { max-height: calc(100vh - 2rem); overflow-y: auto; }
+.check { display: flex; align-items: center; gap: 0.4rem; font-size: 0.85rem; margin: -0.3rem 0 0.9rem; }

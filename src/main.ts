@@ -291,6 +291,10 @@ async function addTag(id: string, tag: string) {
 }
 
 // ---- AI要約 ----
+function autoSummarize(): boolean {
+  return localStorage.getItem('auto-summarize') !== 'off';
+}
+
 function pendingAi(all: Video[]): Video[] {
   return all.filter((v) => !v.ai && !v.aiError && v.status !== 'dead');
 }
@@ -380,6 +384,7 @@ function openSettingsDialog() {
   const key = h('input', { type: 'password', name: 'key', value: getApiKey(), autocomplete: 'off', placeholder: 'AIza…' });
   const model = h('input', { name: 'model', value: getModel(), placeholder: '空欄なら自動で選びます' });
   const status = h('p', { class: 'error' });
+  const auto = h('input', { type: 'checkbox', name: 'auto', checked: autoSummarize() });
   dialog(
     '設定',
     h(
@@ -393,15 +398,25 @@ function openSettingsDialog() {
         h('li', {}, '表示されたキーをコピーして、下の欄に貼り付ける'),
       ),
       field('GeminiのAPIキー', key, 'キーはこの端末のブラウザにだけ保存され、同期やバックアップには含まれません。他の人に教えないでください。'),
+      h('label', { class: 'check' }, auto, ' 動画を追加したら自動でAI要約する'),
       field('使うモデル', model, '無料枠では Flash-Lite 系が1日あたりの回数に余裕があります（目安: 1日500回）。'),
       h(
         'p',
         { class: 'note' },
         '注意: 無料枠で送った内容は、Googleの製品改善に使われたり人が確認したりする場合があります（Gemini API 利用規約）。送るのは公開動画のURLだけです。',
       ),
+      h('h3', { class: 'dlg-sub' }, '動画をBraveで開くために'),
+      h(
+        'ul',
+        { class: 'help' },
+        h('li', {}, 'Android：Braveの「設定」→「メディア」にある「YouTubeのリンクをBraveで開く」（英語表示では Open YouTube links in Brave）をオンにしてください。オフのままだと、YouTubeアプリ（広告あり）が開くことがあります。'),
+        h('li', {}, 'iPhone：このアプリをBraveで開き、Braveの共有メニューから「ホーム画面に追加」してください。Safariから追加した場合は、Braveの広告ブロックが効かないことがあります。'),
+        h('li', {}, 'PC：Braveでこのアプリを開いていれば、動画もBraveで開きます。'),
+      ),
       status,
     ),
     async () => {
+      localStorage.setItem('auto-summarize', auto.checked ? 'on' : 'off');
       const k = key.value.trim();
       if (!k) {
         setApiKey('');
@@ -490,6 +505,8 @@ function openAddDialog() {
       await persist();
       render();
       toast(r.status === 'dead' ? '追加しましたが、この動画は見られない可能性があります。' : '追加しました。');
+      // APIキーが登録済みなら、追加した動画をそのまま要約する（設定で止められる）
+      if (r.status !== 'dead' && getApiKey() && autoSummarize()) void summarizeOne(id);
     },
     '追加',
   );
