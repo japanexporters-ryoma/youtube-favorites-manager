@@ -41,3 +41,24 @@ describe('補助関数', () => {
     expect(parseTagInput('料理, 和食、#時短 料理 ＡＢＣ abc')).toEqual(['料理', '和食', '時短', 'ABC']);
   });
 });
+
+import { tombstone, stripTombstones } from '../src/lib/library';
+import { mergeLibraries } from '../src/lib/merge';
+
+describe('削除記録', () => {
+  it('YouTubeの情報やAI要約を残さない', () => {
+    const v = { ...newVideo('aaaaaaaaaaa', 1, { title: 'T', channel: 'C', memo: 'm', tags: ['x'] }), checkedAt: 5 };
+    const t = tombstone(v, 10);
+    expect(t).toMatchObject({ id: 'aaaaaaaaaaa', title: '', channel: '', memo: '', tags: [], deletedAt: 10, updatedAt: 10 });
+  });
+  it('同期で他端末の情報が削除記録に戻らない', () => {
+    const remote = { aaaaaaaaaaa: { ...newVideo('aaaaaaaaaaa', 1, { title: 'T' }), checkedAt: 50 } };
+    const local = { aaaaaaaaaaa: tombstone(remote.aaaaaaaaaaa, 10) };
+    expect(mergeLibraries(local, remote).merged.aaaaaaaaaaa.title).toBe('');
+  });
+  it('古い削除記録を掃除する', () => {
+    const lib = { aaaaaaaaaaa: { ...newVideo('aaaaaaaaaaa', 1, { title: 'T' }), deletedAt: 3, updatedAt: 3 } };
+    expect(stripTombstones(lib)).toBe(1);
+    expect(lib.aaaaaaaaaaa).toMatchObject({ title: '', deletedAt: 3, updatedAt: 3 });
+  });
+});

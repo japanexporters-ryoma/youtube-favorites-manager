@@ -48,7 +48,7 @@ export function mergeLibraries(local: Library, remote: Library): { merged: Libra
 }
 
 function withNewerCheck(winner: Video, other: Video): Video {
-  if ((other.checkedAt ?? 0) <= (winner.checkedAt ?? 0)) return winner;
+  if (winner.deletedAt || (other.checkedAt ?? 0) <= (winner.checkedAt ?? 0)) return winner;
   return {
     ...winner,
     status: other.status,

@@ -2,8 +2,8 @@ import './style.css';
 import { parseChromeBookmarks } from './lib/bookmarks';
 import { loadChannels, loadLibrary, saveChannels, saveLibrary } from './lib/db';
 import { checkMany, checkVideo } from './lib/linkcheck';
-import { activeChannels, activeVideos, importBookmarks, importUploads, inboxVideos, newVideo, parseTagInput, type Channel, type Channels, type Library, type Video } from './lib/library';
-import { listUploads, parseChannelInput, resolveChannel, YOUTUBE_API_KEY } from './lib/ytdata';
+import { activeChannels, activeVideos, importBookmarks, importUploads, inboxVideos, newVideo, parseTagInput, stripTombstones, tombstone, type Channel, type Channels, type Library, type Video } from './lib/library';
+import { fetchVideoInfo, listUploads, parseChannelInput, REFRESH_AFTER_MS, resolveChannel, YOUTUBE_API_KEY, type VideoInfo } from './lib/ytdata';
 import { formatResetTime, nextQuotaReset } from './lib/quota';
 import { search, tagCounts, type AiFilter, type SearchHit, type SortOrder, type Snippet } from './lib/search';
 import { extractVideoId, thumbnailUrl } from './lib/youtube';
@@ -131,7 +131,7 @@ function render() {
   const hadFocus = prev instanceof HTMLInputElement && prev.classList.contains('search');
   const caret = hadFocus ? prev.selectionStart : null;
   const openAi = new Set([...app.querySelectorAll<HTMLElement>('details.ai[open]')].map((d) => d.dataset.id));
-  app.replaceChildren(header, tagBar, list);
+  app.replaceChildren(header, tagBar, list, footer());
   if (hadFocus) {
     searchInput.focus();
     if (caret !== null) searchInput.setSelectionRange(caret, caret);
@@ -320,7 +320,7 @@ async function decideInbox(ids: string[], keep: boolean) {
   for (const id of ids) {
     const cur = lib[id];
     if (!cur?.inbox) continue;
-    lib[id] = keep ? { ...cur, inbox: undefined, addedAt: now, updatedAt: now } : { ...cur, deletedAt: now, updatedAt: now };
+    lib[id] = keep ? { ...cur, inbox: undefined, addedAt: now, updatedAt: now } : tombstone(cur, now);
   }
   await persist();
   render();
@@ -664,7 +664,7 @@ function openAddDialog() {
       await persist();
       render();
       // タイトルとチャンネル名を取得
-      const r = await checkVideo(id);
+      const r = await lookupVideo(id);
       lib[id] = { ...lib[id], status: r.status, checkedAt: Date.now(), title: r.title ?? lib[id].title, channel: r.channel ?? lib[id].channel };
       await persist();
       render();
@@ -734,7 +734,8 @@ function openEditDialog(v: Video) {
   const tags = h('input', { name: 'tags', value: v.tags.join(', ') });
   const memo = h('textarea', { name: 'memo', rows: '5' }, v.memo);
   dialog('動画を編集', h('div', {}, field('タイトル', title), field('タグ', tags, 'カンマかスペースで区切ります'), field('メモ', memo)), async () => {
-    lib[v.id] = { ...lib[v.id], title: title.value.trim(), tags: parseTagInput(tags.value), memo: memo.value.trim(), updatedAt: Date.now() };
+    const newTitle = title.value.trim();
+    lib[v.id] = { ...lib[v.id], customTitle: lib[v.id].customTitle || newTitle !== v.title || undefined, title: newTitle, tags: parseTagInput(tags.value), memo: memo.value.trim(), updatedAt: Date.now() };
     await persist();
     render();
   });
@@ -768,41 +769,108 @@ function openImportDialog() {
 
 async function removeVideo(v: Video) {
   if (!confirm(`「${v.title || v.id}」を削除しますか？`)) return;
-  lib[v.id] = { ...lib[v.id], deletedAt: Date.now(), updatedAt: Date.now() };
+  lib[v.id] = tombstone(lib[v.id], Date.now());
   await persist();
   render();
 }
 
-// ---- リンク切れ確認 ----
+// ---- リンク切れ確認とYouTube情報の更新 ----
+/** 1本の動画のタイトル等を取得する。YouTube Data APIが使えればそれを、使えなければoEmbedを使う。 */
+async function lookupVideo(id: string): Promise<{ status: Video['status']; title?: string; channel?: string }> {
+  if (YOUTUBE_API_KEY) {
+    try {
+      const [info] = await fetchVideoInfo([id]);
+      return { status: info.available ? 'ok' : 'dead', title: info.title, channel: info.channelTitle };
+    } catch {
+      // 上限超過などのときは下の方法で
+    }
+  }
+  return checkVideo(id);
+}
+
+function applyInfo(info: VideoInfo, now: number) {
+  const cur = lib[info.id];
+  if (!cur || cur.deletedAt) return;
+  lib[info.id] = {
+    ...cur,
+    status: info.available ? 'ok' : 'dead',
+    checkedAt: now,
+    title: info.title && !cur.customTitle ? info.title : cur.title,
+    channel: info.channelTitle ?? cur.channel,
+    publishedAt: info.publishedAt ?? cur.publishedAt,
+  };
+}
+
+/**
+ * YouTubeの規約（保存した情報は30日以内に取得し直す）に合わせ、古くなった情報を自動で更新する。
+ * 50本で1ユニットなので、数千本でも1日の無料枠（1万ユニット）のごく一部で済む。
+ */
+async function refreshStale() {
+  if (!YOUTUBE_API_KEY || checking) return;
+  const limit = Date.now() - REFRESH_AFTER_MS;
+  const ids = Object.values(lib)
+    .filter((v) => !v.deletedAt && (v.checkedAt ?? 0) < limit && v.status !== 'unchecked')
+    .map((v) => v.id);
+  if (ids.length === 0) return;
+  try {
+    const infos = await fetchVideoInfo(ids);
+    const now = Date.now();
+    const deadBefore = infos.filter((i) => lib[i.id]?.status === 'dead').length;
+    for (const info of infos) applyInfo(info, now);
+    await persist();
+    render();
+    const deadNow = infos.filter((i) => !i.available).length;
+    if (deadNow > deadBefore) toast(`動画情報を更新しました。新たに見られなくなった動画が ${deadNow - deadBefore} 件あります。`, 'refresh');
+  } catch {
+    // 次に開いたときにもう一度試す
+  }
+}
+
 async function runLinkCheck(opts: { onlyUnchecked?: boolean } | Event = {}) {
   if (checking) return;
   const onlyUnchecked = !(opts instanceof Event) && opts.onlyUnchecked;
-  const targets = activeVideos(lib).filter((v) => !onlyUnchecked || v.status === 'unchecked');
+  const targets = Object.values(lib).filter((v) => !v.deletedAt && (!onlyUnchecked || v.status === 'unchecked'));
   if (targets.length === 0) return;
   checking = true;
   render();
-  let done = 0;
   let dead = 0;
   let unknown = 0;
   try {
-    await checkMany(
-      targets.map((v) => v.id),
-      (id, r) => {
-        done++;
-        if (r.status === 'dead') dead++;
-        if (r.status === 'unknown') unknown++;
-        const cur = lib[id];
-        lib[id] = {
-          ...cur,
-          status: r.status,
-          checkedAt: Date.now(),
-          // タイトルが空、またはブックマーク由来の場合はYouTube上の正式なタイトルに更新
-          title: r.title && !cur.title ? r.title : cur.title,
-          channel: r.channel ?? cur.channel,
-        };
-        if (done % 20 === 0) toast(`リンク確認中… ${done} / ${targets.length}`, 'linkcheck');
-      },
-    );
+    let viaApi = false;
+    if (YOUTUBE_API_KEY) {
+      try {
+        toast(`リンク確認中… ${targets.length} 件`, 'linkcheck');
+        const infos = await fetchVideoInfo(targets.map((v) => v.id));
+        const now = Date.now();
+        for (const info of infos) {
+          applyInfo(info, now);
+          if (!info.available) dead++;
+        }
+        viaApi = true;
+      } catch {
+        // 上限超過などのときは下の方法で確認する
+      }
+    }
+    if (!viaApi) {
+      let done = 0;
+      await checkMany(
+        targets.map((v) => v.id),
+        (id, r) => {
+          done++;
+          if (r.status === 'dead') dead++;
+          if (r.status === 'unknown') unknown++;
+          const cur = lib[id];
+          lib[id] = {
+            ...cur,
+            status: r.status,
+            checkedAt: Date.now(),
+            title: r.title && !cur.title ? r.title : cur.title,
+            channel: r.channel ?? cur.channel,
+          };
+          if (done % 20 === 0) toast(`リンク確認中… ${done} / ${targets.length}`, 'linkcheck');
+        },
+      );
+    }
   } finally {
     checking = false;
     await persist();
@@ -885,6 +953,7 @@ async function runSync() {
     render();
   }
   maybeAutoSummarize();
+  void refreshStale();
 }
 
 function logout() {
@@ -901,14 +970,61 @@ function exportBackup() {
   URL.revokeObjectURL(a.href);
 }
 
+// ---- 利用規約とプライバシーポリシーへの同意（YouTube API サービスの規約で必要） ----
+const CONSENT_VERSION = '2026-12-12';
+
+function ensureConsent(): Promise<void> {
+  if (localStorage.getItem('consent') === CONSENT_VERSION) return Promise.resolve();
+  return new Promise((resolve) => {
+    const dlg = h('dialog', { class: 'dlg consent' });
+    const agree = h('input', { type: 'checkbox' });
+    const ok = h('button', { class: 'primary', disabled: true }, '同意して使う');
+    agree.addEventListener('change', () => (ok.disabled = !agree.checked));
+    ok.addEventListener('click', () => {
+      localStorage.setItem('consent', CONSENT_VERSION);
+      dlg.close();
+      resolve();
+    });
+    // Escキーで閉じられないようにする
+    dlg.addEventListener('cancel', (e) => e.preventDefault());
+    dlg.append(
+      h('h2', {}, 'ご利用の前に'),
+      h(
+        'ul',
+        { class: 'help' },
+        h('li', {}, '本アプリは YouTube API サービスを使っています。使うことで ', h('a', { href: 'https://www.youtube.com/t/terms', target: '_blank', rel: 'noopener noreferrer' }, 'YouTube 利用規約'), ' に同意したことになります。'),
+        h('li', {}, 'データはあなたの端末と、あなた自身のGoogleドライブ（アプリ専用フォルダ）にだけ保存します。運営者はデータを受け取りません（', h('a', { href: 'https://policies.google.com/privacy', target: '_blank', rel: 'noopener noreferrer' }, 'Google プライバシーポリシー'), '）。'),
+        h('li', {}, 'AI要約を使うと、動画のURLがあなたのAPIキーでGoogleのGeminiに送られます。'),
+      ),
+      h('p', {}, h('a', { href: './privacy.html', target: '_blank', rel: 'noopener' }, '利用規約とプライバシーポリシーの全文を読む')),
+      h('label', { class: 'check' }, agree, ' 利用規約とプライバシーポリシーに同意します'),
+      h('div', { class: 'dlg-actions' }, ok),
+    );
+    document.body.append(dlg);
+    dlg.showModal();
+  });
+}
+
+function footer() {
+  return h(
+    'footer',
+    { class: 'foot' },
+    h('a', { href: './privacy.html', target: '_blank', rel: 'noopener' }, '利用規約とプライバシーポリシー'),
+    ' ・ YouTube API サービスを利用しています',
+  );
+}
+
 // ---- 起動 ----
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   navigator.serviceWorker.register('./sw.js').catch(() => {});
 }
 lib = await loadLibrary();
 channels = await loadChannels();
+if (stripTombstones(lib) > 0) await persist();
+await ensureConsent();
 render();
 maybeAutoSummarize();
+void refreshStale();
 // スマホでアプリに戻ってきたとき（再開時刻を過ぎていれば）続きを始める
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') maybeAutoSummarize();

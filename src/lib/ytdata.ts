@@ -128,3 +128,48 @@ export async function listUploads(uploadsId: string, o: ListUploadsOptions = {})
   }
   return out;
 }
+
+export interface VideoInfo {
+  id: string;
+  /** 見られる（公開・限定公開）なら true。削除・非公開・見つからない場合は false */
+  available: boolean;
+  title?: string;
+  channelTitle?: string;
+  publishedAt?: number;
+}
+
+interface VideosResponse {
+  items?: { id: string; snippet?: { title: string; channelTitle: string; publishedAt: string }; status?: { privacyStatus?: string; uploadStatus?: string } }[];
+}
+
+/**
+ * 動画の最新情報をまとめて取得する（50本ごとに1ユニット）。
+ * YouTubeの規約で、保存したAPIの情報は30日以内に取得し直す必要があるため、その更新にも使う。
+ */
+export async function fetchVideoInfo(ids: string[], key = YOUTUBE_API_KEY, fetcher: typeof fetch = fetch): Promise<VideoInfo[]> {
+  const out: VideoInfo[] = [];
+  for (let i = 0; i < ids.length; i += 50) {
+    const chunk = ids.slice(i, i + 50);
+    const r = await get<VideosResponse>('videos', { part: 'snippet,status', id: chunk.join(','), maxResults: '50' }, key, fetcher);
+    const found = new Map((r.items ?? []).map((it) => [it.id, it]));
+    for (const id of chunk) {
+      const it = found.get(id);
+      if (!it?.snippet) {
+        out.push({ id, available: false });
+        continue;
+      }
+      const bad = it.status?.privacyStatus === 'private' || ['deleted', 'failed', 'rejected'].includes(it.status?.uploadStatus ?? '');
+      out.push({
+        id,
+        available: !bad,
+        title: it.snippet.title,
+        channelTitle: it.snippet.channelTitle,
+        publishedAt: Date.parse(it.snippet.publishedAt) || undefined,
+      });
+    }
+  }
+  return out;
+}
+
+/** 30日の期限より余裕を持って、25日を過ぎた情報は取得し直す */
+export const REFRESH_AFTER_MS = 25 * 24 * 3600 * 1000;

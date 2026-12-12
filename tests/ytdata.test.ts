@@ -91,3 +91,25 @@ describe('importUploads', () => {
     expect(inboxVideos(lib).map((v) => v.id)).toEqual(['bbbbbbbbbbb', 'aaaaaaaaaaa']);
   });
 });
+
+import { fetchVideoInfo } from '../src/lib/ytdata';
+
+describe('fetchVideoInfo', () => {
+  it('50本ずつ問い合わせ、見つからない・非公開は見られない扱い', async () => {
+    const ids = Array.from({ length: 51 }, (_, i) => `id${String(i).padStart(9, '0')}`);
+    const fetcher = vi.fn(async (url: string) => {
+      const asked = new URL(url).searchParams.get('id')!.split(',');
+      return json({
+        items: asked
+          .filter((id) => id !== ids[1])
+          .map((id) => ({ id, snippet: { title: `T${id}`, channelTitle: 'C', publishedAt: '2026-01-01T00:00:00Z' }, status: { privacyStatus: id === ids[2] ? 'private' : 'public', uploadStatus: 'processed' } })),
+      });
+    });
+    const r = await fetchVideoInfo(ids, 'k', fetcher as unknown as typeof fetch);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(r).toHaveLength(51);
+    expect(r[0]).toMatchObject({ available: true, title: `T${ids[0]}`, channelTitle: 'C' });
+    expect(r[1].available).toBe(false);
+    expect(r[2].available).toBe(false);
+  });
+});

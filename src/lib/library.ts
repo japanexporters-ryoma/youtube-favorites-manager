@@ -30,6 +30,8 @@ export interface Video {
   publishedAt?: number;
   /** 取り込み元のチャンネルID */
   channelId?: string;
+  /** タイトルを自分で書き換えた（YouTubeの情報で上書きしない） */
+  customTitle?: boolean;
 }
 
 export type Library = Record<string, Video>;
@@ -80,6 +82,25 @@ export function inboxVideos(lib: Library): Video[] {
   return Object.values(lib)
     .filter((v) => !v.deletedAt && v.inbox)
     .sort((a, b) => (b.publishedAt ?? b.addedAt) - (a.publishedAt ?? a.addedAt));
+}
+
+/**
+ * 削除の記録（同期で他の端末からも消すため）。YouTubeから取得した情報やAI要約は残さない。
+ */
+export function tombstone(v: Video, now: number): Video {
+  return { ...newVideo(v.id, v.addedAt), updatedAt: now, deletedAt: now, channelId: v.channelId };
+}
+
+/** 古い版で作られた削除記録から、タイトルなどの情報を取り除く */
+export function stripTombstones(lib: Library): number {
+  let n = 0;
+  for (const v of Object.values(lib)) {
+    if (v.deletedAt && (v.title || v.channel || v.ai || v.memo || v.tags.length)) {
+      lib[v.id] = { ...tombstone(v, v.deletedAt), updatedAt: v.updatedAt };
+      n++;
+    }
+  }
+  return n;
 }
 
 export interface UploadEntry {

@@ -133,3 +133,7 @@ mark { background: #e0b93e; color: #111; border-radius: 2px; padding: 0 1px; }
 .chip.inbox.active { background: #1d4ed8; color: #fff; }
 ul.channels { list-style: none; padding: 0; margin: 0 0 8px; display: grid; gap: 6px; }
 ul.channels a { color: inherit; }
+.foot { text-align: center; color: var(--muted, #9aa0a6); font-size: 0.8rem; padding: 24px 12px 40px; }
+.foot a { color: inherit; }
+.dlg.consent { max-width: 520px; padding: 20px; }
+.dlg.consent a { color: #8ab4f8; }
