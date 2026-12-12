@@ -84,6 +84,27 @@ export function inboxVideos(lib: Library): Video[] {
     .sort((a, b) => (b.publishedAt ?? b.addedAt) - (a.publishedAt ?? a.addedAt));
 }
 
+/** 未要約の動画。新着を先に、そのあとは新しい順（アプリと毎日の自動要約で共通）。 */
+export function pendingAiVideos(lib: Library): Video[] {
+  const recency = (v: Video) => v.publishedAt ?? v.addedAt;
+  return Object.values(lib)
+    .filter((v) => !v.deletedAt && !v.ai && !v.aiError && v.status !== 'dead')
+    .sort((a, b) => Number(!!b.inbox) - Number(!!a.inbox) || recency(b) - recency(a));
+}
+
+/** AI要約を保存する。初めての要約ならAIのタグも自動で付ける。 */
+export function withAiSummary(v: Video, ai: AiSummary, now: number): Video {
+  const tags = v.ai ? v.tags : normalizeTags([...v.tags, ...ai.tags]);
+  return { ...v, ai, tags, aiError: undefined, updatedAt: now };
+}
+
+/** 全動画のタグ（多い順）。要約時にGeminiへ「既存のタグ」として渡す。 */
+export function allTags(lib: Library): string[] {
+  const count = new Map<string, number>();
+  for (const v of Object.values(lib)) if (!v.deletedAt && !v.inbox) for (const t of v.tags) count.set(t, (count.get(t) ?? 0) + 1);
+  return [...count.entries()].sort((a, b) => b[1] - a[1]).map(([t]) => t);
+}
+
 /**
  * 削除の記録（同期で他の端末からも消すため）。YouTubeから取得した情報やAI要約は残さない。
  */

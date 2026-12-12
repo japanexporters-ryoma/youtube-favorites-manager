@@ -1,0 +1,36 @@
+name: 毎日の自動要約
+
+on:
+  schedule:
+    # 毎日 08:15 UTC（日本時間 17:15）。Geminiの1日の上限は太平洋時間0時（冬は日本時間17時、夏は16時）にリセットされる
+    - cron: '15 8 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-summarize
+  cancel-in-progress: false
+
+jobs:
+  summarize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      # Secretsが未登録のあいだは何もしないで終わる
+      READY: ${{ secrets.GOOGLE_REFRESH_TOKEN != '' && secrets.GEMINI_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: 未要約の動画を要約してGoogleドライブに保存
+        if: env.READY == 'true'
+        run: npx tsx scripts/daily-summarize.ts
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}

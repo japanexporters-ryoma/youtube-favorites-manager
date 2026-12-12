@@ -2,7 +2,7 @@ import './style.css';
 import { parseChromeBookmarks } from './lib/bookmarks';
 import { loadChannels, loadLibrary, saveChannels, saveLibrary } from './lib/db';
 import { checkMany, checkVideo } from './lib/linkcheck';
-import { activeChannels, activeVideos, importBookmarks, importUploads, inboxVideos, newVideo, parseTagInput, stripTombstones, tombstone, type Channel, type Channels, type Library, type Video } from './lib/library';
+import { activeChannels, activeVideos, importBookmarks, importUploads, inboxVideos, newVideo, parseTagInput, pendingAiVideos, stripTombstones, withAiSummary, tombstone, type Channel, type Channels, type Library, type Video } from './lib/library';
 import { fetchVideoInfo, listUploads, parseChannelInput, REFRESH_AFTER_MS, resolveChannel, YOUTUBE_API_KEY, type VideoInfo } from './lib/ytdata';
 import { formatResetTime, nextQuotaReset } from './lib/quota';
 import { search, tagCounts, type AiFilter, type SearchHit, type SortOrder, type Snippet } from './lib/search';
@@ -332,12 +332,8 @@ function autoSummarize(): boolean {
   return localStorage.getItem('auto-summarize') !== 'off';
 }
 
-/** 未要約の動画。新着を先に、そのあとは新しい順。 */
 function pendingAi(): Video[] {
-  const recency = (v: Video) => v.publishedAt ?? v.addedAt;
-  return Object.values(lib)
-    .filter((v) => !v.deletedAt && !v.ai && !v.aiError && v.status !== 'dead')
-    .sort((a, b) => Number(!!b.inbox) - Number(!!a.inbox) || recency(b) - recency(a));
+  return pendingAiVideos(lib);
 }
 
 /** 1日の上限で止まったときに、次に再開してよい時刻 */
@@ -394,8 +390,7 @@ async function saveAi(id: string, ai: AiSummary) {
   const cur = lib[id];
   if (!cur) return;
   // AIのタグは自動で付ける（すでに付いているものとは重複させない）
-  const tags = cur.ai ? cur.tags : parseTagInput([...cur.tags, ...ai.tags].join(','));
-  lib[id] = { ...cur, ai, tags, aiError: undefined, updatedAt: Date.now() };
+  lib[id] = withAiSummary(cur, ai, Date.now());
   await persist();
 }
 
