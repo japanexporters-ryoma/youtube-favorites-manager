@@ -37,3 +37,33 @@ describe('AI要約も検索対象', () => {
     for (const q of ['角煮', '2:1', 'るくるーぜ', '和食', '下茹で']) expect(searchVideos([v], q)).toHaveLength(1);
   });
 });
+
+import { search, makeSnippet } from '../src/lib/search';
+
+describe('search（関連度・ヒット箇所・並び替え）', () => {
+  const ai = (summary: string, keywords: string[] = []) => ({ summary, points: [], keywords, tags: [], chapters: [{ t: 75, text: 'ニンニクを炒める' }], model: 'm', createdAt: 1 });
+  const vids = [
+    newVideo('aaaaaaaaaaa', 3, { title: '週末の料理', ai: ai('カレーを作る') }),
+    newVideo('bbbbbbbbbbb', 1, { title: 'カレーの作り方' }),
+    newVideo('ccccccccccc', 2, { title: 'ギター', memo: '昔のカレー屋の話も出てくる' }),
+  ];
+
+  it('タイトルに入っている方が上に来る', () => {
+    expect(search(vids, 'カレー').map((h) => h.video.id)).toEqual(['bbbbbbbbbbb', 'ccccccccccc', 'aaaaaaaaaaa']);
+  });
+
+  it('本文でヒットした箇所を返す（元の表記のまま）', () => {
+    const h = search(vids, 'にんにく')[0];
+    expect(h.snippet).toEqual({ label: '見どころ 1:15', before: '', match: 'ニンニク', after: 'を炒める' });
+  });
+
+  it('並び替えとAI要約の有無で絞り込み', () => {
+    expect(search(vids, '', { sort: 'oldest' }).map((h) => h.video.id)).toEqual(['bbbbbbbbbbb', 'ccccccccccc', 'aaaaaaaaaaa']);
+    expect(search(vids, '', { ai: 'done' }).map((h) => h.video.id)).toEqual(['aaaaaaaaaaa']);
+    expect(search(vids, '', { ai: 'pending' })).toHaveLength(2);
+  });
+
+  it('makeSnippet は全角英数も元の位置で切り出す', () => {
+    expect(makeSnippet('メモ', 'これはＡＢＣの話', 'abc')).toEqual({ label: 'メモ', before: 'これは', match: 'ＡＢＣ', after: 'の話' });
+  });
+});

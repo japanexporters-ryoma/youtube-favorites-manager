@@ -3,7 +3,7 @@ import { parseChromeBookmarks } from './lib/bookmarks';
 import { loadLibrary, saveLibrary } from './lib/db';
 import { checkMany, checkVideo } from './lib/linkcheck';
 import { activeVideos, importBookmarks, newVideo, parseTagInput, type Library, type Video } from './lib/library';
-import { searchVideos, tagCounts } from './lib/search';
+import { search, tagCounts, type AiFilter, type SearchHit, type SortOrder, type Snippet } from './lib/search';
 import { extractVideoId, thumbnailUrl } from './lib/youtube';
 import { forgetToken, getAccessToken, isConfigured, rememberedEmail, signOut } from './lib/auth';
 import { syncLibrary } from './lib/sync';
@@ -16,6 +16,8 @@ let lib: Library = {};
 let query = '';
 let activeTag: string | undefined;
 let onlyDead = false;
+let sortOrder: SortOrder | 'auto' = 'auto';
+let aiFilter: AiFilter = 'all';
 let checking = false;
 let syncing = false;
 let aiRun: { done: number; total: number; abort: AbortController } | null = null;
@@ -56,8 +58,9 @@ function toast(message: string, key?: string) {
 function render() {
   const all = activeVideos(lib);
   const dead = all.filter((v) => v.status === 'dead').length;
-  let shown = searchVideos(all, query, activeTag);
-  if (onlyDead) shown = shown.filter((v) => v.status === 'dead');
+  const runSearch = () =>
+    search(all, query, { tag: activeTag, onlyDead, ai: aiFilter, sort: sortOrder === 'auto' ? undefined : sortOrder });
+  const shown = runSearch();
 
   const searchInput = h('input', {
     type: 'search',
@@ -115,16 +118,60 @@ function render() {
   renderList(shown);
   for (const d of app.querySelectorAll<HTMLDetailsElement>('details.ai')) if (openAi.has(d.dataset.id)) d.open = true;
 
-  function renderList(precomputed?: Video[]) {
-    let items = precomputed ?? searchVideos(all, query, activeTag);
-    if (!precomputed && onlyDead) items = items.filter((v) => v.status === 'dead');
-    const count = h('p', { class: 'count' }, `${items.length} 件`);
+  function renderList(precomputed?: SearchHit[]) {
+    const items = precomputed ?? runSearch();
     if (all.length === 0) {
       list.replaceChildren(emptyState());
       return;
     }
-    list.replaceChildren(count, h('div', { class: 'grid' }, ...items.map(card)));
+    const toolbar = h(
+      'div',
+      { class: 'toolbar' },
+      h('p', { class: 'count' }, `${items.length} 件`),
+      select(
+        '並び順',
+        [
+          ['auto', query.trim() ? '関連度順' : '新しい順'],
+          ['relevance', '関連度順'],
+          ['newest', '新しい順'],
+          ['oldest', '古い順'],
+          ['title', 'タイトル順'],
+        ],
+        sortOrder,
+        (v) => (sortOrder = v as SortOrder | 'auto'),
+      ),
+      select(
+        'AI要約',
+        [
+          ['all', 'AI要約：すべて'],
+          ['done', 'AI要約あり'],
+          ['pending', 'AI要約なし'],
+        ],
+        aiFilter,
+        (v) => (aiFilter = v as AiFilter),
+      ),
+    );
+    list.replaceChildren(toolbar, h('div', { class: 'grid' }, ...items.map((hit) => card(hit.video, hit.snippet))));
   }
+}
+
+function select(label: string, options: [string, string][], value: string, onChange: (v: string) => void) {
+  const el = h(
+    'select',
+    {
+      'aria-label': label,
+      onchange: (e) => {
+        onChange((e.target as HTMLSelectElement).value);
+        render();
+      },
+    },
+    ...options.map(([v, text]) => h('option', { value: v, selected: v === value }, text)),
+  );
+  return el;
+}
+
+function snippetView(s: Snippet) {
+  return h('p', { class: 'snippet' }, h('span', { class: 'snippet-label' }, s.label), ' ', s.before, h('mark', {}, s.match), s.after);
 }
 
 function chip(label: string, active: boolean, onClick: () => void, extra = '') {
@@ -151,7 +198,7 @@ function emptyState() {
   );
 }
 
-function card(v: Video) {
+function card(v: Video, snippet?: Snippet) {
   const statusBadge =
     v.status === 'dead'
       ? h('span', { class: 'badge dead', title: '削除・非公開などで再生できない可能性があります' }, 'リンク切れ')
@@ -189,6 +236,7 @@ function card(v: Video) {
             ),
           ),
         ),
+      snippet ? snippetView(snippet) : null,
       v.memo && h('p', { class: 'memo' }, v.memo),
       v.ai ? aiSection(v, v.ai) : v.aiError ? h('p', { class: 'ai-error' }, `⚠ AI要約できませんでした：${v.aiError}`) : null,
       h(
