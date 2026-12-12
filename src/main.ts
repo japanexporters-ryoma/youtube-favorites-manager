@@ -320,8 +320,14 @@ async function ensureModel(): Promise<string> {
 async function saveAi(id: string, ai: AiSummary) {
   const cur = lib[id];
   if (!cur) return;
-  lib[id] = { ...cur, ai, aiError: undefined, updatedAt: Date.now() };
+  // AIのタグは自動で付ける（すでに付いているものとは重複させない）
+  const tags = cur.ai ? cur.tags : parseTagInput([...cur.tags, ...ai.tags].join(','));
+  lib[id] = { ...cur, ai, tags, aiError: undefined, updatedAt: Date.now() };
   await persist();
+}
+
+function existingTags(): string[] {
+  return tagCounts(activeVideos(lib)).map(([t]) => t);
 }
 
 async function summarizeOne(id: string) {
@@ -330,7 +336,7 @@ async function summarizeOne(id: string) {
   render();
   try {
     const model = await ensureModel();
-    await saveAi(id, await summarizeVideo(id, getApiKey(), model));
+    await saveAi(id, await summarizeVideo(id, getApiKey(), model, fetch, existingTags()));
     toast('要約しました。');
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -359,7 +365,7 @@ async function runAiQueue() {
   aiRun = { done: 0, total: targets.length, abort: new AbortController() };
   render();
   const r = await runQueue(targets, {
-    summarize: (id) => summarizeVideo(id, getApiKey(), model),
+    summarize: (id) => summarizeVideo(id, getApiKey(), model, fetch, existingTags()),
     onSuccess: (id, ai) => saveAi(id, ai),
     onVideoError: async (id, e) => {
       lib[id] = { ...lib[id], aiError: e.message, updatedAt: Date.now() };

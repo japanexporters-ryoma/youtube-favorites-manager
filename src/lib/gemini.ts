@@ -94,7 +94,7 @@ const PROMPT = `あなたは動画の内容を整理するアシスタントで�
 - summary: 動画全体の要約（3〜5文）
 - points: 動画で語られている具体的な内容・要点（5〜10個、各1文）。数字・固有名詞・手順などは具体的に。
 - keywords: 検索に使えるキーワード（人名・商品名・地名・専門用語・話題など、10〜20個）
-- tags: 動画を分類するための短いタグ（2〜5個。例: 料理, 筋トレ, 投資, 音楽）
+- tags: 動画を分類するための短いタグ（2〜3個。例: 料理, 筋トレ, 投資, 音楽）。下の「既存のタグ」に合うものがあれば、新しく作らずにそれを使う
 - chapters: 主な場面の開始時刻（秒）と、その場面の内容（3〜10個）
 動画で実際に話されている・映っている内容だけを書き、推測で補わないでください。`;
 
@@ -113,14 +113,19 @@ const SCHEMA = {
   required: ['summary', 'points', 'keywords', 'tags', 'chapters'],
 };
 
-export function buildRequest(videoId: string, light = true) {
+function promptWithTags(existingTags: string[]): string {
+  const list = existingTags.slice(0, 200).join(', ');
+  return list ? `${PROMPT}\n\n既存のタグ: ${list}` : PROMPT;
+}
+
+export function buildRequest(videoId: string, light = true, existingTags: string[] = []) {
   return {
     contents: [
       {
         parts: [
           // 長い動画でも1分あたりのトークン上限（無料枠25万）に収まるよう、映像は5秒に1枚・低解像度で読む
           light ? { file_data: { file_uri: watchUrl(videoId) }, video_metadata: { fps: 0.2 } } : { file_data: { file_uri: watchUrl(videoId) } },
-          { text: PROMPT },
+          { text: promptWithTags(existingTags) },
         ],
       },
     ],
@@ -135,12 +140,18 @@ export function buildRequest(videoId: string, light = true) {
 
 type Fetcher = typeof fetch;
 
-export async function summarizeVideo(videoId: string, apiKey: string, model: string, fetcher: Fetcher = fetch): Promise<AiSummary> {
+export async function summarizeVideo(
+  videoId: string,
+  apiKey: string,
+  model: string,
+  fetcher: Fetcher = fetch,
+  existingTags: string[] = [],
+): Promise<AiSummary> {
   const send = (light: boolean) =>
     fetcher(`${API}/models/${model}:generateContent`, {
       method: 'POST',
       headers: { 'x-goog-api-key': apiKey, 'Content-Type': 'application/json' },
-      body: JSON.stringify(buildRequest(videoId, light)),
+      body: JSON.stringify(buildRequest(videoId, light, existingTags)),
     });
   let res = await send(true);
   let text = await res.text();
@@ -173,7 +184,7 @@ export function parseResponse(body: string, model: string, now = Date.now()): Ai
     summary: typeof parsed.summary === 'string' ? parsed.summary.trim() : '',
     points: strs(parsed.points),
     keywords: strs(parsed.keywords),
-    tags: strs(parsed.tags).slice(0, 5),
+    tags: strs(parsed.tags).slice(0, 3),
     chapters: Array.isArray(parsed.chapters)
       ? parsed.chapters
           .filter((c) => c && Number.isFinite(Number(c.t)) && typeof c.text === 'string')
