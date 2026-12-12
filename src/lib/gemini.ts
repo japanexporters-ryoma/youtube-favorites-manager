@@ -113,13 +113,13 @@ const SCHEMA = {
   required: ['summary', 'points', 'keywords', 'tags', 'chapters'],
 };
 
-export function buildRequest(videoId: string) {
+export function buildRequest(videoId: string, light = true) {
   return {
     contents: [
       {
         parts: [
           // 長い動画でも1分あたりのトークン上限（無料枠25万）に収まるよう、映像は5秒に1枚・低解像度で読む
-          { file_data: { file_uri: watchUrl(videoId) }, video_metadata: { fps: 0.2 } },
+          light ? { file_data: { file_uri: watchUrl(videoId) }, video_metadata: { fps: 0.2 } } : { file_data: { file_uri: watchUrl(videoId) } },
           { text: PROMPT },
         ],
       },
@@ -127,7 +127,7 @@ export function buildRequest(videoId: string) {
     generationConfig: {
       responseMimeType: 'application/json',
       responseSchema: SCHEMA,
-      mediaResolution: 'MEDIA_RESOLUTION_LOW',
+      ...(light ? { mediaResolution: 'MEDIA_RESOLUTION_LOW' } : {}),
       temperature: 0.2,
     },
   };
@@ -136,12 +136,19 @@ export function buildRequest(videoId: string) {
 type Fetcher = typeof fetch;
 
 export async function summarizeVideo(videoId: string, apiKey: string, model: string, fetcher: Fetcher = fetch): Promise<AiSummary> {
-  const res = await fetcher(`${API}/models/${model}:generateContent`, {
-    method: 'POST',
-    headers: { 'x-goog-api-key': apiKey, 'Content-Type': 'application/json' },
-    body: JSON.stringify(buildRequest(videoId)),
-  });
-  const text = await res.text();
+  const send = (light: boolean) =>
+    fetcher(`${API}/models/${model}:generateContent`, {
+      method: 'POST',
+      headers: { 'x-goog-api-key': apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify(buildRequest(videoId, light)),
+    });
+  let res = await send(true);
+  let text = await res.text();
+  // モデルによっては「低解像度」「間引き」の指定を受け付けないので、その場合は指定なしで送り直す
+  if (res.status === 400 && /(video_metadata|videoMetadata|fps|media_?resolution|mediaResolution|Unknown name|Invalid JSON payload)/i.test(text)) {
+    res = await send(false);
+    text = await res.text();
+  }
   if (!res.ok) throw toError(res.status, text);
   return parseResponse(text, model);
 }

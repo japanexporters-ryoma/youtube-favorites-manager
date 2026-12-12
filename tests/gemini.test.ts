@@ -65,3 +65,18 @@ describe('補助', () => {
     expect(formatTime(3723)).toBe('1:02:03');
   });
 });
+
+describe('指定を受け付けないモデルへの送り直し', () => {
+  it('video_metadata が拒否されたら指定なしで再送する', async () => {
+    const bodies: string[] = [];
+    const fetcher = (async (_u: string, init: RequestInit) => {
+      bodies.push(String(init.body));
+      if (bodies.length === 1) return new Response(JSON.stringify({ error: { message: 'Invalid JSON payload received. Unknown name "video_metadata"' } }), { status: 400 });
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ summary: 's', points: [], keywords: [], tags: [], chapters: [] }) }] } }] }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const r = await summarizeVideo('aaaaaaaaaaa', 'k', 'm', fetcher);
+    expect(r.summary).toBe('s');
+    expect(bodies[1]).not.toContain('video_metadata');
+    expect(bodies[1]).not.toContain('mediaResolution');
+  });
+});

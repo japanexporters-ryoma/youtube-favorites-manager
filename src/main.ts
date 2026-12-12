@@ -190,7 +190,7 @@ function card(v: Video) {
           ),
         ),
       v.memo && h('p', { class: 'memo' }, v.memo),
-      v.ai ? aiSection(v, v.ai) : v.aiError ? h('p', { class: 'ai-error', title: v.aiError }, '⚠ AI要約できませんでした') : null,
+      v.ai ? aiSection(v, v.ai) : v.aiError ? h('p', { class: 'ai-error' }, `⚠ AI要約できませんでした：${v.aiError}`) : null,
       h(
         'div',
         { class: 'card-actions' },
