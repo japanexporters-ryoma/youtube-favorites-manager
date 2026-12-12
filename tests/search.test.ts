@@ -27,3 +27,13 @@ describe('searchVideos', () => {
     expect(tagCounts(vids)[0]).toEqual(['料理', 2]);
   });
 });
+
+describe('AI要約も検索対象', () => {
+  it('要約・要点・キーワード・見どころでヒットする', () => {
+    const v = newVideo('ddddddddddd', 1, {
+      title: '無関係な題',
+      ai: { summary: '圧力鍋で作る豚の角煮', points: ['醤油と砂糖は2:1'], keywords: ['ルクルーゼ'], tags: ['和食'], chapters: [{ t: 30, text: '下茹での方法' }], model: 'm', createdAt: 1 },
+    });
+    for (const q of ['角煮', '2:1', 'るくるーぜ', '和食', '下茹で']) expect(searchVideos([v], q)).toHaveLength(1);
+  });
+});

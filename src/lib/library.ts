@@ -2,6 +2,7 @@
 
 import type { BookmarkEntry } from './bookmarks';
 import { watchUrl } from './youtube';
+import type { AiSummary } from './gemini';
 
 export type LinkStatus = 'unchecked' | 'ok' | 'dead' | 'unknown';
 
@@ -17,6 +18,10 @@ export interface Video {
   updatedAt: number;
   status: LinkStatus;
   checkedAt?: number;
+  /** Geminiによる要約（ステップ3） */
+  ai?: AiSummary;
+  /** 要約に失敗したときの理由（まとめて要約するときは飛ばす） */
+  aiError?: string;
   /** 削除した時刻。同期のために記録だけ残す（一覧には出さない）。 */
   deletedAt?: number;
 }

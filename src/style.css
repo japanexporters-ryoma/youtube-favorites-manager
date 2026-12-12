@@ -101,3 +101,22 @@ main { padding: 0 1rem 3rem; }
   main, .tags { padding-left: 0.6rem; padding-right: 0.6rem; }
   .grid { grid-template-columns: 1fr; }
 }
+
+.ai { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 0.45rem 0.6rem; font-size: 0.84rem; line-height: 1.6; }
+.ai summary { cursor: pointer; list-style: none; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; color: var(--text); }
+.ai summary::-webkit-details-marker { display: none; }
+.ai[open] summary { display: block; -webkit-line-clamp: unset; }
+.ai[open] .ai-preview { display: none; }
+.ai summary { white-space: normal; }
+.ai-label { font-size: 0.7rem; background: #2d3a55; color: #b9cdf5; border-radius: 4px; padding: 0.05rem 0.35rem; margin-right: 0.2rem; }
+.ai-full { margin: 0.3rem 0; }
+.ai-points, .ai-chapters { margin: 0.3rem 0; padding-left: 1.2rem; color: var(--muted); }
+.ai-chapters { list-style: none; padding-left: 0; }
+.ai-chapters a { color: #7fb0ff; font-variant-numeric: tabular-nums; margin-right: 0.3rem; }
+.ai-keywords { margin: 0.3rem 0; color: var(--muted); font-size: 0.78rem; }
+.ai-suggest { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; font-size: 0.78rem; color: var(--muted); }
+.ai-error { margin: 0; font-size: 0.78rem; color: var(--warn); }
+.dlg-sub { font-size: 0.95rem; margin: 0 0 0.5rem; }
+.note { font-size: 0.78rem; color: var(--muted); line-height: 1.6; }
+.help a { color: #7fb0ff; }
+.dlg { max-height: calc(100vh - 2rem); overflow-y: auto; }

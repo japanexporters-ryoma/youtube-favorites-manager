@@ -8,6 +8,8 @@ import { extractVideoId, thumbnailUrl } from './lib/youtube';
 import { forgetToken, getAccessToken, isConfigured, rememberedEmail, signOut } from './lib/auth';
 import { syncLibrary } from './lib/sync';
 import { mergeLibraries } from './lib/merge';
+import { formatTime, GeminiError, getApiKey, getModel, listModels, pickModel, setApiKey, setModel, summarizeVideo, type AiSummary } from './lib/gemini';
+import { runQueue } from './lib/aiqueue';
 
 // ---- 状態 ----
 let lib: Library = {};
@@ -16,6 +18,8 @@ let activeTag: string | undefined;
 let onlyDead = false;
 let checking = false;
 let syncing = false;
+let aiRun: { done: number; total: number; abort: AbortController } | null = null;
+const aiBusy = new Set<string>();
 
 // ---- DOM作成の小さな補助（innerHTMLを使わず、タイトル等に含まれる記号で壊れないようにする） ----
 type Attrs = Record<string, string | boolean | ((e: Event) => void) | undefined>;
@@ -79,7 +83,9 @@ function render() {
       h('button', { class: 'primary', onclick: openAddDialog }, '＋ 追加'),
       h('button', { onclick: openImportDialog }, 'ブックマーク取り込み'),
       h('button', { onclick: runLinkCheck, disabled: checking }, checking ? '確認中…' : 'リンク切れ確認'),
+      aiButton(all),
       h('button', { onclick: exportBackup, title: '全データをJSONファイルで保存' }, 'バックアップ'),
+      h('button', { onclick: openSettingsDialog, title: '設定', 'aria-label': '設定' }, '⚙'),
     ),
   );
 
@@ -96,8 +102,18 @@ function render() {
   );
 
   const list = h('main', { id: 'list' });
+  // 入力中に画面が更新されても、検索欄のカーソル位置と、開いている要約を保つ
+  const prev = document.activeElement;
+  const hadFocus = prev instanceof HTMLInputElement && prev.classList.contains('search');
+  const caret = hadFocus ? prev.selectionStart : null;
+  const openAi = new Set([...app.querySelectorAll<HTMLElement>('details.ai[open]')].map((d) => d.dataset.id));
   app.replaceChildren(header, tagBar, list);
+  if (hadFocus) {
+    searchInput.focus();
+    if (caret !== null) searchInput.setSelectionRange(caret, caret);
+  }
   renderList(shown);
+  for (const d of app.querySelectorAll<HTMLDetailsElement>('details.ai')) if (openAi.has(d.dataset.id)) d.open = true;
 
   function renderList(precomputed?: Video[]) {
     let items = precomputed ?? searchVideos(all, query, activeTag);
@@ -174,13 +190,194 @@ function card(v: Video) {
           ),
         ),
       v.memo && h('p', { class: 'memo' }, v.memo),
+      v.ai ? aiSection(v, v.ai) : v.aiError ? h('p', { class: 'ai-error', title: v.aiError }, '⚠ AI要約できませんでした') : null,
       h(
         'div',
         { class: 'card-actions' },
+        getApiKey() && v.status !== 'dead'
+          ? h(
+              'button',
+              { onclick: () => summarizeOne(v.id), disabled: aiBusy.has(v.id) || !!aiRun },
+              aiBusy.has(v.id) ? '要約中…' : v.ai ? '再要約' : 'AI要約',
+            )
+          : null,
         h('button', { onclick: () => openEditDialog(v) }, '編集'),
         h('button', { class: 'danger', onclick: () => removeVideo(v) }, '削除'),
       ),
     ),
+  );
+}
+
+function aiSection(v: Video, ai: AiSummary) {
+  const suggestions = ai.tags.filter((t) => !v.tags.some((x) => x.toLowerCase() === t.toLowerCase()));
+  return h(
+    'details',
+    { class: 'ai', 'data-id': v.id },
+    h('summary', {}, h('span', { class: 'ai-label' }, 'AI要約'), h('span', { class: 'ai-preview' }, ai.summary)),
+    h('p', { class: 'ai-full' }, ai.summary),
+    ai.points.length > 0 && h('ul', { class: 'ai-points' }, ...ai.points.map((p) => h('li', {}, p))),
+    ai.chapters.length > 0 &&
+      h(
+        'ol',
+        { class: 'ai-chapters' },
+        ...ai.chapters.map((c) =>
+          h('li', {}, h('a', { href: `${v.url}&t=${c.t}s`, target: '_blank', rel: 'noopener noreferrer' }, formatTime(c.t)), ' ', c.text),
+        ),
+      ),
+    ai.keywords.length > 0 && h('p', { class: 'ai-keywords' }, ai.keywords.join(' ・ ')),
+    suggestions.length > 0 &&
+      h(
+        'div',
+        { class: 'ai-suggest' },
+        h('span', {}, 'タグ候補:'),
+        ...suggestions.map((t) => h('button', { class: 'tag', onclick: () => addTag(v.id, t), title: 'タグに追加' }, `＋${t}`)),
+      ),
+  );
+}
+
+async function addTag(id: string, tag: string) {
+  const cur = lib[id];
+  lib[id] = { ...cur, tags: parseTagInput([...cur.tags, tag].join(',')), updatedAt: Date.now() };
+  await persist();
+  render();
+}
+
+// ---- AI要約 ----
+function pendingAi(all: Video[]): Video[] {
+  return all.filter((v) => !v.ai && !v.aiError && v.status !== 'dead');
+}
+
+function aiButton(all: Video[]) {
+  if (aiRun) {
+    return h('button', { onclick: () => aiRun?.abort.abort(), title: '要約を中止します' }, `要約中 ${aiRun.done}/${aiRun.total}・中止`);
+  }
+  if (!getApiKey()) return h('button', { onclick: openSettingsDialog }, 'AI要約を設定');
+  const n = pendingAi(all).length;
+  return h('button', { onclick: runAiQueue, disabled: n === 0, title: '未要約の動画をまとめて要約します' }, `AI要約（未処理 ${n}）`);
+}
+
+async function ensureModel(): Promise<string> {
+  const saved = getModel();
+  if (saved) return saved;
+  const picked = pickModel(await listModels(getApiKey()));
+  if (!picked) throw new GeminiError('このAPIキーで使えるGeminiのモデルが見つかりませんでした。', 'auth');
+  setModel(picked);
+  return picked;
+}
+
+async function saveAi(id: string, ai: AiSummary) {
+  const cur = lib[id];
+  if (!cur) return;
+  lib[id] = { ...cur, ai, aiError: undefined, updatedAt: Date.now() };
+  await persist();
+}
+
+async function summarizeOne(id: string) {
+  if (aiBusy.has(id)) return;
+  aiBusy.add(id);
+  render();
+  try {
+    const model = await ensureModel();
+    await saveAi(id, await summarizeVideo(id, getApiKey(), model));
+    toast('要約しました。');
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (e instanceof GeminiError && e.kind === 'video') {
+      lib[id] = { ...lib[id], aiError: msg, updatedAt: Date.now() };
+      await persist();
+    }
+    toast(msg, 'ai');
+  } finally {
+    aiBusy.delete(id);
+    render();
+  }
+}
+
+async function runAiQueue() {
+  if (aiRun) return;
+  const targets = pendingAi(activeVideos(lib)).map((v) => v.id);
+  if (targets.length === 0) return;
+  let model: string;
+  try {
+    model = await ensureModel();
+  } catch (e) {
+    toast(e instanceof Error ? e.message : String(e), 'ai');
+    return;
+  }
+  aiRun = { done: 0, total: targets.length, abort: new AbortController() };
+  render();
+  const r = await runQueue(targets, {
+    summarize: (id) => summarizeVideo(id, getApiKey(), model),
+    onSuccess: (id, ai) => saveAi(id, ai),
+    onVideoError: async (id, e) => {
+      lib[id] = { ...lib[id], aiError: e.message, updatedAt: Date.now() };
+      await persist();
+    },
+    onProgress: (done) => {
+      if (aiRun) aiRun.done = done;
+      render();
+    },
+    signal: aiRun.abort.signal,
+  });
+  aiRun = null;
+  render();
+  const head = `要約 ${r.done} 件` + (r.failed ? `、要約できなかった動画 ${r.failed} 件` : '');
+  if (r.stoppedBy === 'quota') toast(`${head}。${r.message ?? ''}`, 'ai');
+  else if (r.stoppedBy === 'auth') toast(`${head}。${r.message ?? ''}`, 'ai');
+  else if (r.stoppedBy === 'aborted') toast(`${head}で中止しました。`, 'ai');
+  else toast(`${head}。すべて終わりました。`, 'ai');
+}
+
+function openSettingsDialog() {
+  const key = h('input', { type: 'password', name: 'key', value: getApiKey(), autocomplete: 'off', placeholder: 'AIza…' });
+  const model = h('input', { name: 'model', value: getModel(), placeholder: '空欄なら自動で選びます' });
+  const status = h('p', { class: 'error' });
+  dialog(
+    '設定',
+    h(
+      'div',
+      {},
+      h('h3', { class: 'dlg-sub' }, 'AI要約（Gemini）'),
+      h(
+        'ol',
+        { class: 'help' },
+        h('li', {}, h('a', { href: 'https://aistudio.google.com/apikey', target: '_blank', rel: 'noopener noreferrer' }, 'Google AI Studio のAPIキーのページ'), ' を開き、「APIキーを作成」を押す（無料）'),
+        h('li', {}, '表示されたキーをコピーして、下の欄に貼り付ける'),
+      ),
+      field('GeminiのAPIキー', key, 'キーはこの端末のブラウザにだけ保存され、同期やバックアップには含まれません。他の人に教えないでください。'),
+      field('使うモデル', model, '無料枠では Flash-Lite 系が1日あたりの回数に余裕があります（目安: 1日500回）。'),
+      h(
+        'p',
+        { class: 'note' },
+        '注意: 無料枠で送った内容は、Googleの製品改善に使われたり人が確認したりする場合があります（Gemini API 利用規約）。送るのは公開動画のURLだけです。',
+      ),
+      status,
+    ),
+    async () => {
+      const k = key.value.trim();
+      if (!k) {
+        setApiKey('');
+        setModel('');
+        render();
+        toast('APIキーを削除しました。');
+        return;
+      }
+      status.textContent = '確認中…';
+      try {
+        const models = await listModels(k);
+        const typed = model.value.trim().replace(/^models\//, '');
+        const chosen = typed || pickModel(models);
+        if (!chosen) throw new Error('このAPIキーで使えるGeminiのモデルが見つかりませんでした。');
+        if (typed && !models.some((m) => m.name === `models/${typed}`)) throw new Error(`モデル「${typed}」は使えません。空欄にすると自動で選びます。`);
+        setApiKey(k);
+        setModel(chosen);
+        render();
+        toast(`保存しました（モデル: ${chosen}）。`);
+      } catch (e) {
+        status.textContent = e instanceof Error ? e.message : String(e);
+        return true;
+      }
+    },
   );
 }
 

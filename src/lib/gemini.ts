@@ -1,0 +1,203 @@
+// Gemini API で YouTube 動画の内容を要約する。
+// APIキーは利用者それぞれが自分で取得し、自分の端末にだけ保存する（他の人とは共有しない）。
+
+import { watchUrl } from './youtube';
+
+const API = 'https://generativelanguage.googleapis.com/v1beta';
+
+export interface AiSummary {
+  /** 3〜5文の要約 */
+  summary: string;
+  /** 内容の要点（箇条書き） */
+  points: string[];
+  /** 検索用のキーワード（固有名詞・話題） */
+  keywords: string[];
+  /** タグの候補 */
+  tags: string[];
+  /** 時刻付きの見どころ（秒） */
+  chapters: { t: number; text: string }[];
+  model: string;
+  createdAt: number;
+}
+
+export type GeminiErrorKind = 'auth' | 'quota' | 'video' | 'other';
+export class GeminiError extends Error {
+  readonly kind: GeminiErrorKind;
+  constructor(message: string, kind: GeminiErrorKind) {
+    super(message);
+    this.kind = kind;
+  }
+}
+
+// ---- APIキーとモデルの保存（この端末のみ） ----
+const KEY_STORAGE = 'gemini-api-key';
+const MODEL_STORAGE = 'gemini-model';
+
+export function getApiKey(): string {
+  return localStorage.getItem(KEY_STORAGE) ?? '';
+}
+export function setApiKey(key: string): void {
+  if (key) localStorage.setItem(KEY_STORAGE, key.trim());
+  else localStorage.removeItem(KEY_STORAGE);
+}
+export function getModel(): string {
+  return localStorage.getItem(MODEL_STORAGE) ?? '';
+}
+export function setModel(model: string): void {
+  localStorage.setItem(MODEL_STORAGE, model);
+}
+
+// ---- モデル選び ----
+export interface ModelInfo {
+  name: string; // 例: "models/gemini-3.5-flash-lite"
+  displayName?: string;
+  supportedGenerationMethods?: string[];
+}
+
+function versionOf(id: string): number {
+  const m = id.match(/gemini-(\d+(?:\.\d+)?)/);
+  return m ? parseFloat(m[1]) : 0;
+}
+
+/**
+ * 無料枠で回数を多く使えるのは「Flash-Lite」系（2026年12月時点で1日500回。Flashは20回）。
+ * 使えるモデルの一覧から、要約に向いたものを選ぶ。
+ */
+export function pickModel(models: ModelInfo[]): string | null {
+  const usable = models
+    .filter((m) => m.supportedGenerationMethods?.includes('generateContent'))
+    .map((m) => m.name.replace(/^models\//, ''))
+    .filter((id) => /^gemini-\d/.test(id) && !/(tts|image|live|audio|embedding|robotics|transcribe|computer)/i.test(id));
+  const rank = (id: string) => {
+    const lite = /flash-lite/.test(id) ? 2 : /flash/.test(id) ? 1 : 0;
+    const stable = /(preview|exp|latest)/.test(id) ? 0 : 1;
+    return [lite, stable, versionOf(id)];
+  };
+  usable.sort((a, b) => {
+    const ra = rank(a);
+    const rb = rank(b);
+    for (let i = 0; i < ra.length; i++) if (ra[i] !== rb[i]) return rb[i] - ra[i];
+    return a.localeCompare(b);
+  });
+  return usable[0] ?? null;
+}
+
+export async function listModels(apiKey: string): Promise<ModelInfo[]> {
+  const res = await fetch(`${API}/models?pageSize=200`, { headers: { 'x-goog-api-key': apiKey } });
+  if (!res.ok) throw toError(res.status, await res.text());
+  return ((await res.json()) as { models?: ModelInfo[] }).models ?? [];
+}
+
+// ---- 要約 ----
+const PROMPT = `あなたは動画の内容を整理するアシスタントです。この YouTube 動画を視聴し、
+後から「どんな動画だったか」をすぐ思い出せ、検索でも見つけられるように、日本語で次の項目をまとめてください。
+- summary: 動画全体の要約（3〜5文）
+- points: 動画で語られている具体的な内容・要点（5〜10個、各1文）。数字・固有名詞・手順などは具体的に。
+- keywords: 検索に使えるキーワード（人名・商品名・地名・専門用語・話題など、10〜20個）
+- tags: 動画を分類するための短いタグ（2〜5個。例: 料理, 筋トレ, 投資, 音楽）
+- chapters: 主な場面の開始時刻（秒）と、その場面の内容（3〜10個）
+動画で実際に話されている・映っている内容だけを書き、推測で補わないでください。`;
+
+const SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    summary: { type: 'STRING' },
+    points: { type: 'ARRAY', items: { type: 'STRING' } },
+    keywords: { type: 'ARRAY', items: { type: 'STRING' } },
+    tags: { type: 'ARRAY', items: { type: 'STRING' } },
+    chapters: {
+      type: 'ARRAY',
+      items: { type: 'OBJECT', properties: { t: { type: 'INTEGER' }, text: { type: 'STRING' } }, required: ['t', 'text'] },
+    },
+  },
+  required: ['summary', 'points', 'keywords', 'tags', 'chapters'],
+};
+
+export function buildRequest(videoId: string) {
+  return {
+    contents: [
+      {
+        parts: [
+          // 長い動画でも1分あたりのトークン上限（無料枠25万）に収まるよう、映像は5秒に1枚・低解像度で読む
+          { file_data: { file_uri: watchUrl(videoId) }, video_metadata: { fps: 0.2 } },
+          { text: PROMPT },
+        ],
+      },
+    ],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      responseSchema: SCHEMA,
+      mediaResolution: 'MEDIA_RESOLUTION_LOW',
+      temperature: 0.2,
+    },
+  };
+}
+
+type Fetcher = typeof fetch;
+
+export async function summarizeVideo(videoId: string, apiKey: string, model: string, fetcher: Fetcher = fetch): Promise<AiSummary> {
+  const res = await fetcher(`${API}/models/${model}:generateContent`, {
+    method: 'POST',
+    headers: { 'x-goog-api-key': apiKey, 'Content-Type': 'application/json' },
+    body: JSON.stringify(buildRequest(videoId)),
+  });
+  const text = await res.text();
+  if (!res.ok) throw toError(res.status, text);
+  return parseResponse(text, model);
+}
+
+export function parseResponse(body: string, model: string, now = Date.now()): AiSummary {
+  const data = JSON.parse(body) as {
+    candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
+    promptFeedback?: { blockReason?: string };
+  };
+  if (data.promptFeedback?.blockReason) throw new GeminiError(`この動画は要約できませんでした（${data.promptFeedback.blockReason}）。`, 'video');
+  const cand = data.candidates?.[0];
+  const raw = cand?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
+  if (!raw) throw new GeminiError(`要約を受け取れませんでした（${cand?.finishReason ?? '空の応答'}）。`, 'video');
+  let parsed: Partial<AiSummary>;
+  try {
+    parsed = JSON.parse(raw) as Partial<AiSummary>;
+  } catch {
+    throw new GeminiError('要約の形式が読み取れませんでした。もう一度お試しください。', 'other');
+  }
+  const strs = (a: unknown) => (Array.isArray(a) ? a.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map((x) => x.trim()) : []);
+  return {
+    summary: typeof parsed.summary === 'string' ? parsed.summary.trim() : '',
+    points: strs(parsed.points),
+    keywords: strs(parsed.keywords),
+    tags: strs(parsed.tags).slice(0, 5),
+    chapters: Array.isArray(parsed.chapters)
+      ? parsed.chapters
+          .filter((c) => c && Number.isFinite(Number(c.t)) && typeof c.text === 'string')
+          .map((c) => ({ t: Math.max(0, Math.round(Number(c.t))), text: c.text.trim() }))
+          .sort((a, b) => a.t - b.t)
+      : [],
+    model,
+    createdAt: now,
+  };
+}
+
+function toError(status: number, body: string): GeminiError {
+  let message = '';
+  try {
+    message = (JSON.parse(body) as { error?: { message?: string } }).error?.message ?? '';
+  } catch {
+    /* 本文がJSONでない */
+  }
+  if (status === 400 && /API key/i.test(message)) return new GeminiError('GeminiのAPIキーが正しくありません。設定を確認してください。', 'auth');
+  if (status === 401 || status === 403) return new GeminiError('GeminiのAPIキーが使えません。設定を確認してください。', 'auth');
+  if (status === 429)
+    return new GeminiError('Geminiの無料枠の上限に達しました。しばらく待つか、明日また続きを実行してください。', 'quota');
+  if (status === 400 || status === 404)
+    return new GeminiError(`この動画は要約できませんでした（${message || status}）。非公開・年齢制限・長すぎる動画などの可能性があります。`, 'video');
+  return new GeminiError(`Geminiとの通信に失敗しました（${status}${message ? `: ${message}` : ''}）。`, 'other');
+}
+
+/** 秒を「1:02:03」「4:05」の形にする */
+export function formatTime(sec: number): string {
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}

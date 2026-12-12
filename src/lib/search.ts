@@ -10,8 +10,24 @@ export function normalizeText(text: string): string {
     .replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
 }
 
+const cache = new WeakMap<Video, string>();
+
 function haystack(v: Video): string {
-  return normalizeText([v.title, v.channel, v.tags.join(' '), v.memo].join('\n'));
+  let h = cache.get(v);
+  if (h === undefined) {
+    const ai = v.ai;
+    h = normalizeText(
+      [
+        v.title,
+        v.channel,
+        v.tags.join(' '),
+        v.memo,
+        ai ? [ai.summary, ai.points.join('\n'), ai.keywords.join(' '), ai.tags.join(' '), ai.chapters.map((c) => c.text).join('\n')].join('\n') : '',
+      ].join('\n'),
+    );
+    cache.set(v, h);
+  }
+  return h;
 }
 
 /** スペース区切りの語をすべて含む動画を返す（AND検索）。"-語" で除外。 */
