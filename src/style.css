@@ -34,6 +34,7 @@ a { color: inherit; }
   padding: 0.8rem 1rem; background: var(--bg); border-bottom: 1px solid var(--line);
 }
 .top h1 { font-size: 1.1rem; margin: 0; white-space: nowrap; }
+.settings-btn { order: 99; margin-left: auto; white-space: nowrap; }
 .search {
   flex: 1 1 18rem; min-width: 0;
   padding: 0.6rem 0.8rem; border-radius: 10px;
@@ -96,6 +97,7 @@ main { padding: 0 1rem 3rem; }
   .top { padding: 0.6rem; }
   .actions { width: 100%; }
   .sync { width: 100%; }
+  .settings-btn { order: 0; }
   .sync-btn { flex: 1; }
   .actions button { flex: 1; font-size: 0.82rem; padding: 0.45rem 0.4rem; }
   main, .tags { padding-left: 0.6rem; padding-right: 0.6rem; }

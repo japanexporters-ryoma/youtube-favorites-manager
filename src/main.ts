@@ -75,6 +75,7 @@ function render() {
     'header',
     { class: 'top' },
     h('h1', {}, 'お気に入り動画'),
+    h('button', { class: 'settings-btn', onclick: openSettingsDialog }, '⚙ 設定'),
     syncArea(),
     searchInput,
     h(
@@ -85,7 +86,6 @@ function render() {
       h('button', { onclick: runLinkCheck, disabled: checking }, checking ? '確認中…' : 'リンク切れ確認'),
       aiButton(all),
       h('button', { onclick: exportBackup, title: '全データをJSONファイルで保存' }, 'バックアップ'),
-      h('button', { onclick: openSettingsDialog, title: '設定', 'aria-label': '設定' }, '⚙'),
     ),
   );
 
