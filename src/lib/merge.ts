@@ -1,6 +1,6 @@
 // 2つのライブラリ（この端末とGoogleドライブ）を1つにまとめる
 
-import type { Library, Video } from './library';
+import type { Channels, Library, Video } from './library';
 
 export interface MergeStats {
   /** ドライブ側から新しく来た／更新された動画の数 */
@@ -60,6 +60,22 @@ function withNewerCheck(winner: Video, other: Video): Video {
 
 /** 中身が同じかどうか（同じならドライブへの書き込みを省く） */
 export function sameLibrary(a: Library, b: Library): boolean {
+  const ka = Object.keys(a);
+  if (ka.length !== Object.keys(b).length) return false;
+  return ka.every((k) => b[k] && JSON.stringify(a[k]) === JSON.stringify(b[k]));
+}
+
+/** チャンネルは「最後に編集された方」を採用するだけ */
+export function mergeChannels(local: Channels, remote: Channels): Channels {
+  const out: Channels = { ...remote };
+  for (const [id, c] of Object.entries(local)) {
+    const r = remote[id];
+    if (!r || c.updatedAt >= r.updatedAt) out[id] = c;
+  }
+  return out;
+}
+
+export function sameRecords<T>(a: Record<string, T>, b: Record<string, T>): boolean {
   const ka = Object.keys(a);
   if (ka.length !== Object.keys(b).length) return false;
   return ka.every((k) => b[k] && JSON.stringify(a[k]) === JSON.stringify(b[k]));

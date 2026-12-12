@@ -1,6 +1,6 @@
 // 端末内への保存（IndexedDB）。同期はステップ2でGoogleドライブと行う。
 
-import type { Library } from './library';
+import type { Channels, Library } from './library';
 
 const DB_NAME = 'yt-favorites';
 const STORE = 'kv';
@@ -15,21 +15,26 @@ function open(): Promise<IDBDatabase> {
   });
 }
 
-export async function loadLibrary(): Promise<Library> {
+async function load<T>(key: string, fallback: T): Promise<T> {
   const db = await open();
   return new Promise((resolve, reject) => {
-    const req = db.transaction(STORE).objectStore(STORE).get(KEY);
-    req.onsuccess = () => resolve((req.result as Library | undefined) ?? {});
+    const req = db.transaction(STORE).objectStore(STORE).get(key);
+    req.onsuccess = () => resolve((req.result as T | undefined) ?? fallback);
     req.onerror = () => reject(req.error);
   });
 }
 
-export async function saveLibrary(lib: Library): Promise<void> {
+async function save(key: string, value: unknown): Promise<void> {
   const db = await open();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE, 'readwrite');
-    tx.objectStore(STORE).put(lib, KEY);
+    tx.objectStore(STORE).put(value, key);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
 }
+
+export const loadLibrary = () => load<Library>(KEY, {});
+export const saveLibrary = (lib: Library) => save(KEY, lib);
+export const loadChannels = () => load<Channels>('channels', {});
+export const saveChannels = (chs: Channels) => save('channels', chs);

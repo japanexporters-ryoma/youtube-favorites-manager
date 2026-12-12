@@ -1,6 +1,6 @@
 // Googleドライブの「アプリ専用フォルダ」に library.json を1つ置いて読み書きする
 
-import type { Library } from './library';
+import type { Channels, Library } from './library';
 
 const FILE_NAME = 'library.json';
 const API = 'https://www.googleapis.com/drive/v3';
@@ -9,6 +9,7 @@ const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
 export interface RemoteData {
   fileId: string | null;
   library: Library;
+  channels: Channels;
 }
 
 export class DriveAuthError extends Error {}
@@ -29,13 +30,13 @@ export async function readRemote(token: string): Promise<RemoteData> {
     await call(token, `${API}/files?spaces=appDataFolder&q=${q}&fields=files(id,modifiedTime)&orderBy=modifiedTime desc`)
   ).json()) as { files: { id: string }[] };
   const file = list.files[0];
-  if (!file) return { fileId: null, library: {} };
-  const data = (await (await call(token, `${API}/files/${file.id}?alt=media`)).json()) as { version?: number; library?: Library };
-  return { fileId: file.id, library: data.library ?? {} };
+  if (!file) return { fileId: null, library: {}, channels: {} };
+  const data = (await (await call(token, `${API}/files/${file.id}?alt=media`)).json()) as { version?: number; library?: Library; channels?: Channels };
+  return { fileId: file.id, library: data.library ?? {}, channels: data.channels ?? {} };
 }
 
-export async function writeRemote(token: string, fileId: string | null, library: Library): Promise<string> {
-  const body = JSON.stringify({ version: 1, savedAt: new Date().toISOString(), library });
+export async function writeRemote(token: string, fileId: string | null, library: Library, channels: Channels = {}): Promise<string> {
+  const body = JSON.stringify({ version: 2, savedAt: new Date().toISOString(), library, channels });
   if (fileId) {
     await call(token, `${UPLOAD}/files/${fileId}?uploadType=media`, {
       method: 'PATCH',

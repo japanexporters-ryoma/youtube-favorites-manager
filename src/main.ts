@@ -1,18 +1,23 @@
 import './style.css';
 import { parseChromeBookmarks } from './lib/bookmarks';
-import { loadLibrary, saveLibrary } from './lib/db';
+import { loadChannels, loadLibrary, saveChannels, saveLibrary } from './lib/db';
 import { checkMany, checkVideo } from './lib/linkcheck';
-import { activeVideos, importBookmarks, newVideo, parseTagInput, type Library, type Video } from './lib/library';
+import { activeChannels, activeVideos, importBookmarks, importUploads, inboxVideos, newVideo, parseTagInput, type Channel, type Channels, type Library, type Video } from './lib/library';
+import { listUploads, parseChannelInput, resolveChannel, YOUTUBE_API_KEY } from './lib/ytdata';
+import { formatResetTime, nextQuotaReset } from './lib/quota';
 import { search, tagCounts, type AiFilter, type SearchHit, type SortOrder, type Snippet } from './lib/search';
 import { extractVideoId, thumbnailUrl } from './lib/youtube';
 import { forgetToken, getAccessToken, isConfigured, rememberedEmail, signOut } from './lib/auth';
 import { syncLibrary } from './lib/sync';
-import { mergeLibraries } from './lib/merge';
+import { mergeChannels, mergeLibraries } from './lib/merge';
 import { formatTime, GeminiError, getApiKey, getModel, listModels, pickModel, setApiKey, setModel, summarizeVideo, type AiSummary } from './lib/gemini';
 import { runQueue } from './lib/aiqueue';
 
 // ---- 状態 ----
 let lib: Library = {};
+let channels: Channels = {};
+let viewInbox = false;
+let channelBusy = false;
 let query = '';
 let activeTag: string | undefined;
 let onlyDead = false;
@@ -25,7 +30,7 @@ const aiBusy = new Set<string>();
 
 // ---- DOM作成の小さな補助（innerHTMLを使わず、タイトル等に含まれる記号で壊れないようにする） ----
 type Attrs = Record<string, string | boolean | ((e: Event) => void) | undefined>;
-function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = {}, ...children: (Node | string | null | false)[]) {
+function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = {}, ...children: (Node | string | null | false | undefined)[]) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
     if (v === undefined || v === false) continue;
@@ -33,7 +38,7 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = {}, ...
     else if (v === true) el.setAttribute(k, '');
     else el.setAttribute(k, v);
   }
-  for (const c of children) if (c !== null && c !== false) el.append(c);
+  for (const c of children) if (c !== null && c !== false && c !== undefined) el.append(c);
   return el;
 }
 
@@ -41,6 +46,7 @@ const app = document.querySelector<HTMLDivElement>('#app')!;
 
 async function persist() {
   await saveLibrary(lib);
+  await saveChannels(channels);
 }
 
 const toasts = h('div', { class: 'toasts', 'aria-live': 'polite' });
@@ -57,9 +63,12 @@ function toast(message: string, key?: string) {
 // ---- 画面 ----
 function render() {
   const all = activeVideos(lib);
+  const inbox = inboxVideos(lib);
+  if (viewInbox && inbox.length === 0) viewInbox = false;
+  const base = viewInbox ? inbox : all;
   const dead = all.filter((v) => v.status === 'dead').length;
   const runSearch = () =>
-    search(all, query, { tag: activeTag, onlyDead, ai: aiFilter, sort: sortOrder === 'auto' ? undefined : sortOrder });
+    search(base, query, { tag: activeTag, onlyDead, ai: aiFilter, sort: sortOrder === 'auto' ? undefined : sortOrder });
   const shown = runSearch();
 
   const searchInput = h('input', {
@@ -87,7 +96,7 @@ function render() {
       h('button', { class: 'primary', onclick: openAddDialog }, '＋ 追加'),
       h('button', { onclick: openImportDialog }, 'ブックマーク取り込み'),
       h('button', { onclick: runLinkCheck, disabled: checking }, checking ? '確認中…' : 'リンク切れ確認'),
-      aiButton(all),
+      aiButton(),
       h('button', { onclick: exportBackup, title: '全データをJSONファイルで保存' }, 'バックアップ'),
     ),
   );
@@ -96,12 +105,24 @@ function render() {
   const tagBar = h(
     'nav',
     { class: 'tags', 'aria-label': 'タグ' },
-    chip(`すべて (${all.length})`, !activeTag && !onlyDead, () => {
+    inbox.length > 0 &&
+      chip(`📥 新着 (${inbox.length})`, viewInbox, () => {
+        viewInbox = !viewInbox;
+        activeTag = undefined;
+        onlyDead = false;
+      }, 'inbox'),
+    chip(`すべて (${all.length})`, !viewInbox && !activeTag && !onlyDead, () => {
+      viewInbox = false;
       activeTag = undefined;
       onlyDead = false;
     }),
     dead > 0 && chip(`⚠ リンク切れ (${dead})`, onlyDead, () => (onlyDead = !onlyDead), 'dead'),
-    ...tags.map(([t, n]) => chip(`${t} (${n})`, activeTag === t, () => (activeTag = activeTag === t ? undefined : t))),
+    ...tags.map(([t, n]) =>
+      chip(`${t} (${n})`, activeTag === t, () => {
+        viewInbox = false;
+        activeTag = activeTag === t ? undefined : t;
+      }),
+    ),
   );
 
   const list = h('main', { id: 'list' });
@@ -120,14 +141,16 @@ function render() {
 
   function renderList(precomputed?: SearchHit[]) {
     const items = precomputed ?? runSearch();
-    if (all.length === 0) {
+    if (base.length === 0) {
       list.replaceChildren(emptyState());
       return;
     }
     const toolbar = h(
       'div',
       { class: 'toolbar' },
-      h('p', { class: 'count' }, `${items.length} 件`),
+      h('p', { class: 'count' }, viewInbox ? `新着 ${items.length} 件（☆で一覧に残す、✕で消す）` : `${items.length} 件`),
+      viewInbox && h('button', { onclick: () => decideInbox(items.map((x) => x.video.id), true) }, '☆ 表示中をすべて残す'),
+      viewInbox && h('button', { onclick: () => decideInbox(items.map((x) => x.video.id), false) }, '✕ 表示中をすべて消す'),
       select(
         '並び順',
         [
@@ -194,7 +217,7 @@ function emptyState() {
     'div',
     { class: 'empty' },
     h('p', {}, 'まだ動画がありません。'),
-    h('p', {}, '「＋ 追加」でURLを登録するか、「ブックマーク取り込み」でChromeのブックマークをまとめて読み込めます。'),
+    h('p', {}, '「＋ 追加」で動画やYouTuberのURLを登録するか、「ブックマーク取り込み」でChromeのブックマークをまとめて読み込めます。'),
   );
 }
 
@@ -242,6 +265,8 @@ function card(v: Video, snippet?: Snippet) {
       h(
         'div',
         { class: 'card-actions' },
+        v.inbox && h('button', { class: 'primary', onclick: () => decideInbox([v.id], true), title: '一覧に残す' }, '☆ 残す'),
+        v.inbox && h('button', { onclick: () => decideInbox([v.id], false), title: '一覧に入れずに消す' }, '✕ いらない'),
         getApiKey() && v.status !== 'dead'
           ? h(
               'button',
@@ -249,8 +274,8 @@ function card(v: Video, snippet?: Snippet) {
               aiBusy.has(v.id) ? '要約中…' : v.ai ? '再要約' : 'AI要約',
             )
           : null,
-        h('button', { onclick: () => openEditDialog(v) }, '編集'),
-        h('button', { class: 'danger', onclick: () => removeVideo(v) }, '削除'),
+        !v.inbox && h('button', { onclick: () => openEditDialog(v) }, '編集'),
+        !v.inbox && h('button', { class: 'danger', onclick: () => removeVideo(v) }, '削除'),
       ),
     ),
   );
@@ -290,22 +315,70 @@ async function addTag(id: string, tag: string) {
   render();
 }
 
+async function decideInbox(ids: string[], keep: boolean) {
+  const now = Date.now();
+  for (const id of ids) {
+    const cur = lib[id];
+    if (!cur?.inbox) continue;
+    lib[id] = keep ? { ...cur, inbox: undefined, addedAt: now, updatedAt: now } : { ...cur, deletedAt: now, updatedAt: now };
+  }
+  await persist();
+  render();
+  if (ids.length > 1) toast(keep ? `${ids.length} 件を一覧に残しました。` : `${ids.length} 件を消しました。`);
+}
+
 // ---- AI要約 ----
 function autoSummarize(): boolean {
   return localStorage.getItem('auto-summarize') !== 'off';
 }
 
-function pendingAi(all: Video[]): Video[] {
-  return all.filter((v) => !v.ai && !v.aiError && v.status !== 'dead');
+/** 未要約の動画。新着を先に、そのあとは新しい順。 */
+function pendingAi(): Video[] {
+  const recency = (v: Video) => v.publishedAt ?? v.addedAt;
+  return Object.values(lib)
+    .filter((v) => !v.deletedAt && !v.ai && !v.aiError && v.status !== 'dead')
+    .sort((a, b) => Number(!!b.inbox) - Number(!!a.inbox) || recency(b) - recency(a));
 }
 
-function aiButton(all: Video[]) {
+/** 1日の上限で止まったときに、次に再開してよい時刻 */
+function pausedUntil(): number {
+  return Number(localStorage.getItem('ai-paused-until') ?? 0);
+}
+
+function aiButton() {
   if (aiRun) {
     return h('button', { onclick: () => aiRun?.abort.abort(), title: '要約を中止します' }, `要約中 ${aiRun.done}/${aiRun.total}・中止`);
   }
   if (!getApiKey()) return h('button', { onclick: openSettingsDialog }, 'AI要約を設定');
-  const n = pendingAi(all).length;
-  return h('button', { onclick: runAiQueue, disabled: n === 0, title: '未要約の動画をまとめて要約します' }, `AI要約（未処理 ${n}）`);
+  const n = pendingAi().length;
+  const until = pausedUntil();
+  if (n > 0 && until > Date.now()) {
+    return h(
+      'button',
+      { onclick: () => runAiQueue(true), title: '今日の無料枠を使い切ったため休止中です。押すと今すぐ試します。' },
+      `AI要約 休止中（${formatResetTime(until)}以降に自動再開・残り ${n}）`,
+    );
+  }
+  return h('button', { onclick: () => runAiQueue(true), disabled: n === 0, title: '未要約の動画を要約します' }, `AI要約（未処理 ${n}）`);
+}
+
+let resumeTimer: ReturnType<typeof setTimeout> | undefined;
+let autoStoppedByUser = false;
+
+/**
+ * 自動要約：アプリを開いている間、未要約の動画を少しずつ要約する。
+ * 1日の上限で止まったら、太平洋時間0時（日本時間17時ごろ）以降に自動で再開する。
+ */
+function maybeAutoSummarize() {
+  if (aiRun || autoStoppedByUser || !getApiKey() || !autoSummarize()) return;
+  if (pendingAi().length === 0) return;
+  const until = pausedUntil();
+  if (until > Date.now()) {
+    clearTimeout(resumeTimer);
+    resumeTimer = setTimeout(maybeAutoSummarize, Math.min(until - Date.now() + 1000, 2 ** 31 - 1));
+    return;
+  }
+  void runAiQueue(false);
 }
 
 async function ensureModel(): Promise<string> {
@@ -351,9 +424,13 @@ async function summarizeOne(id: string) {
   }
 }
 
-async function runAiQueue() {
+async function runAiQueue(manual: boolean) {
   if (aiRun) return;
-  const targets = pendingAi(activeVideos(lib)).map((v) => v.id);
+  if (manual) {
+    autoStoppedByUser = false;
+    localStorage.removeItem('ai-paused-until');
+  }
+  const targets = pendingAi().map((v) => v.id);
   if (targets.length === 0) return;
   let model: string;
   try {
@@ -380,10 +457,21 @@ async function runAiQueue() {
   aiRun = null;
   render();
   const head = `要約 ${r.done} 件` + (r.failed ? `、要約できなかった動画 ${r.failed} 件` : '');
-  if (r.stoppedBy === 'quota') toast(`${head}。${r.message ?? ''}`, 'ai');
-  else if (r.stoppedBy === 'auth') toast(`${head}。${r.message ?? ''}`, 'ai');
-  else if (r.stoppedBy === 'aborted') toast(`${head}で中止しました。`, 'ai');
-  else toast(`${head}。すべて終わりました。`, 'ai');
+  if (r.stoppedBy === 'quota') {
+    const until = nextQuotaReset(Date.now());
+    localStorage.setItem('ai-paused-until', String(until));
+    render();
+    toast(`${head}。今日の無料枠を使い切りました。残り ${pendingAi().length} 件は ${formatResetTime(until)} 以降にアプリを開くと自動で続けます。`, 'ai');
+    maybeAutoSummarize(); // 開いたままなら再開時刻にタイマーで続ける
+  } else if (r.stoppedBy === 'auth') toast(`${head}。${r.message ?? ''}`, 'ai');
+  else if (r.stoppedBy === 'aborted') {
+    autoStoppedByUser = true; // 中止したら、この画面を開き直すまで自動では始めない
+    toast(`${head}で中止しました。`, 'ai');
+  } else {
+    if (r.done + r.failed > 0 && (manual || r.done > 1)) toast(`${head}。`, 'ai');
+    // 要約している間に増えた動画（新着・追加）があれば続ける
+    if (pendingAi().length > 0) maybeAutoSummarize();
+  }
 }
 
 function openSettingsDialog() {
@@ -411,6 +499,33 @@ function openSettingsDialog() {
         { class: 'note' },
         '注意: 無料枠で送った内容は、Googleの製品改善に使われたり人が確認したりする場合があります（Gemini API 利用規約）。送るのは公開動画のURLだけです。',
       ),
+      h('h3', { class: 'dlg-sub' }, 'お気に入りチャンネル（新着を受け取る）'),
+      activeChannels(channels).length === 0
+        ? h('p', { class: 'note' }, 'まだありません。「＋ 追加」でYouTuberのURLを入れると登録されます。')
+        : h(
+            'ul',
+            { class: 'channels' },
+            ...activeChannels(channels).map((c) =>
+              h(
+                'li',
+                {},
+                h('a', { href: `https://www.youtube.com/channel/${c.id}`, target: '_blank', rel: 'noopener noreferrer' }, c.title),
+                ' ',
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    class: 'linklike',
+                    onclick: async (e) => {
+                      await removeChannel(c);
+                      if (channels[c.id]?.deletedAt) (e.target as HTMLElement).closest('li')?.remove();
+                    },
+                  },
+                  '登録解除',
+                ),
+              ),
+            ),
+          ),
       h('h3', { class: 'dlg-sub' }, '動画をBraveで開くために'),
       h(
         'ul',
@@ -482,20 +597,63 @@ function field(label: string, input: HTMLElement, hint?: string) {
 }
 
 function openAddDialog() {
-  const url = h('input', { name: 'url', required: true, placeholder: 'https://www.youtube.com/watch?v=…', autofocus: true });
+  const url = h('input', { name: 'url', placeholder: 'https://www.youtube.com/watch?v=…', autofocus: true });
+  const channelUrl = h('input', { name: 'channel', placeholder: 'https://www.youtube.com/@…' });
   const tags = h('input', { name: 'tags', placeholder: '例: 料理, 和食' });
   const memo = h('textarea', { name: 'memo', rows: '3' });
   const error = h('p', { class: 'error' });
   dialog(
     '動画を追加',
-    h('div', {}, field('YouTubeのURL', url), field('タグ', tags, 'カンマかスペースで区切ります'), field('メモ', memo), error),
+    h(
+      'div',
+      {},
+      h('h3', { class: 'dlg-sub' }, '動画を1本追加'),
+      field('YouTube動画のURL', url),
+      field('タグ', tags, 'カンマかスペースで区切ります'),
+      field('メモ', memo),
+      h('h3', { class: 'dlg-sub' }, 'YouTuberの動画をまとめて追加'),
+      field(
+        'YouTuber（チャンネル）のURL',
+        channelUrl,
+        '過去の動画とショートを全部取り込み、チャンネル名をタグにします。以後は「同期」のたびに新しい投稿が「📥 新着」に届きます。',
+      ),
+      error,
+    ),
     async () => {
+      if (!url.value.trim() && !channelUrl.value.trim()) {
+        error.textContent = '動画のURLか、YouTuberのURLを入力してください。';
+        return true;
+      }
+      if (channelUrl.value.trim()) {
+        const ref = parseChannelInput(channelUrl.value);
+        if (!ref) {
+          error.textContent = 'YouTuberのURLとして読み取れませんでした（例: https://www.youtube.com/@mikimikiweb）。';
+          return true;
+        }
+        if (!YOUTUBE_API_KEY) {
+          error.textContent = 'この版のアプリではYouTuberの取り込みが設定されていません。';
+          return true;
+        }
+        void importChannel(ref);
+        if (!url.value.trim()) return;
+      }
+      return addVideoFromDialog();
+    },
+    '追加',
+  );
+
+  async function addVideoFromDialog(): Promise<boolean | void> {
       const id = extractVideoId(url.value);
       if (!id) {
         error.textContent = 'YouTube動画のURLとして読み取れませんでした。';
         return true;
       }
       const existing = lib[id];
+      if (existing?.inbox && !existing.deletedAt) {
+        await decideInbox([id], true);
+        toast('「新着」にあった動画を一覧に残しました。');
+        return;
+      }
       if (existing && !existing.deletedAt) {
         error.textContent = `この動画は登録済みです：${existing.title || id}`;
         return true;
@@ -512,10 +670,63 @@ function openAddDialog() {
       render();
       toast(r.status === 'dead' ? '追加しましたが、この動画は見られない可能性があります。' : '追加しました。');
       // APIキーが登録済みなら、追加した動画をそのまま要約する（設定で止められる）
-      if (r.status !== 'dead' && getApiKey() && autoSummarize()) void summarizeOne(id);
-    },
-    '追加',
-  );
+      if (r.status !== 'dead' && getApiKey() && autoSummarize()) {
+        // まとめて要約している最中なら、その続きで要約される
+        if (aiRun) return;
+        if (pausedUntil() > Date.now()) toast(`今日のAI要約の無料枠を使い切っているため、${formatResetTime(pausedUntil())} 以降に自動で要約します。`, 'ai');
+        else void summarizeOne(id);
+      }
+  }
+}
+
+// ---- お気に入りチャンネル ----
+async function importChannel(ref: Parameters<typeof resolveChannel>[0]) {
+  if (channelBusy) {
+    toast('別のチャンネルを取り込み中です。終わってからもう一度お試しください。', 'channel');
+    return;
+  }
+  channelBusy = true;
+  toast('チャンネルを調べています…', 'channel');
+  try {
+    const info = await resolveChannel(ref);
+    const items = await listUploads(info.uploads, { onPage: (n) => toast(`「${info.title}」の動画を取得中… ${n} 本`, 'channel') });
+    const now = Date.now();
+    const prev = channels[info.id];
+    channels[info.id] = { ...info, addedAt: prev && !prev.deletedAt ? prev.addedAt : now, updatedAt: now };
+    const r = importUploads(lib, items, { now, channelId: info.id, tag: info.title, inbox: false });
+    await persist();
+    render();
+    toast(
+      `「${info.title}」の動画 ${r.added} 本を取り込みました` +
+        (r.skipped ? `（登録済み・以前に削除した ${r.skipped} 本は除外）` : '') +
+        '。新しい投稿は「同期」のたびに「📥 新着」に届きます。' +
+        (getApiKey() && autoSummarize() && r.added > 0 ? 'AI要約は新しい順に自動で進めます（無料枠の範囲で1日あたり数百本まで）。' : ''),
+      'channel',
+    );
+    maybeAutoSummarize();
+  } catch (e) {
+    toast(e instanceof Error ? e.message : String(e), 'channel');
+  } finally {
+    channelBusy = false;
+  }
+}
+
+/** お気に入りチャンネルの新しい投稿を「新着」箱に入れる。戻り値は届いた本数。 */
+async function fetchNewUploads(): Promise<number> {
+  if (!YOUTUBE_API_KEY) return 0;
+  let added = 0;
+  for (const c of activeChannels(channels)) {
+    const items = await listUploads(c.uploads, { stopAtKnown: (id) => !!lib[id], maxPages: 4 });
+    added += importUploads(lib, items, { now: Date.now(), channelId: c.id, tag: c.title, inbox: true }).added;
+  }
+  return added;
+}
+
+async function removeChannel(c: Channel) {
+  if (!confirm(`「${c.title}」の新着を受け取らないようにしますか？取り込み済みの動画は残ります。`)) return;
+  channels[c.id] = { ...c, deletedAt: Date.now(), updatedAt: Date.now() };
+  await persist();
+  render();
 }
 
 function openEditDialog(v: Video) {
@@ -637,10 +848,26 @@ async function runSync() {
   render();
   try {
     const before = activeVideos(lib).length;
-    const result = await syncLibrary(lib, { getToken: () => getAccessToken(true), onAuthError: forgetToken });
+    const deps = { getToken: () => getAccessToken(true), onAuthError: forgetToken };
+    let result = await syncLibrary(lib, deps, channels);
     // 同期中にこの端末で編集された分を失わないよう、最新の状態ともう一度まとめてから保存する
     lib = mergeLibraries(lib, result.library).merged;
+    channels = mergeChannels(channels, result.channels);
     await persist();
+    // お気に入りチャンネルの新着を確認し、届いたらもう一度ドライブに保存する
+    let arrived = 0;
+    try {
+      arrived = await fetchNewUploads();
+    } catch (e) {
+      toast(`新着の確認に失敗しました：${e instanceof Error ? e.message : String(e)}`, 'newuploads');
+    }
+    if (arrived > 0) {
+      await persist();
+      result = await syncLibrary(lib, deps, channels);
+      lib = mergeLibraries(lib, result.library).merged;
+      await persist();
+      toast(`📥 お気に入りチャンネルの新着が ${arrived} 本届きました。`, 'newuploads');
+    }
     localStorage.setItem('last-sync', String(Date.now()));
     const after = activeVideos(lib).length;
     const diff = after - before;
@@ -657,6 +884,7 @@ async function runSync() {
     syncing = false;
     render();
   }
+  maybeAutoSummarize();
 }
 
 function logout() {
@@ -667,7 +895,7 @@ function logout() {
 
 // ---- バックアップ ----
 function exportBackup() {
-  const blob = new Blob([JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), library: lib }, null, 2)], { type: 'application/json' });
+  const blob = new Blob([JSON.stringify({ version: 2, exportedAt: new Date().toISOString(), library: lib, channels }, null, 2)], { type: 'application/json' });
   const a = h('a', { href: URL.createObjectURL(blob), download: `youtube-favorites-${new Date().toISOString().slice(0, 10)}.json` });
   a.click();
   URL.revokeObjectURL(a.href);
@@ -678,4 +906,10 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
   navigator.serviceWorker.register('./sw.js').catch(() => {});
 }
 lib = await loadLibrary();
+channels = await loadChannels();
 render();
+maybeAutoSummarize();
+// スマホでアプリに戻ってきたとき（再開時刻を過ぎていれば）続きを始める
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') maybeAutoSummarize();
+});

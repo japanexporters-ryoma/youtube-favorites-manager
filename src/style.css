@@ -128,3 +128,8 @@ mark { background: #e0b93e; color: #111; border-radius: 2px; padding: 0 1px; }
 .help a { color: #7fb0ff; }
 .dlg { max-height: calc(100vh - 2rem); overflow-y: auto; }
 .check { display: flex; align-items: center; gap: 0.4rem; font-size: 0.85rem; margin: -0.3rem 0 0.9rem; }
+
+.chip.inbox { border-color: #3b82f6; color: #bfdbfe; }
+.chip.inbox.active { background: #1d4ed8; color: #fff; }
+ul.channels { list-style: none; padding: 0; margin: 0 0 8px; display: grid; gap: 6px; }
+ul.channels a { color: inherit; }

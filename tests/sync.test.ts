@@ -10,7 +10,7 @@ describe('syncLibrary', () => {
   it('初回はドライブにファイルを作る', async () => {
     const write = vi.fn(async () => 'new-id');
     const r = await syncLibrary({ [A]: newVideo(A, 1) }, { getToken: async () => 't', onAuthError: () => {}, read: async () => ({ fileId: null, library: {} }), write });
-    expect(write).toHaveBeenCalledWith('t', null, expect.objectContaining({ [A]: expect.anything() }));
+    expect(write).toHaveBeenCalledWith('t', null, expect.objectContaining({ [A]: expect.anything() }), {});
     expect(r.uploaded).toBe(true);
   });
 
@@ -26,7 +26,7 @@ describe('syncLibrary', () => {
     const write = vi.fn(async () => 'f');
     const r = await syncLibrary({ [A]: newVideo(A, 1) }, { getToken: async () => 't', onAuthError: () => {}, read: async () => ({ fileId: 'f', library: { [B]: newVideo(B, 1) } }), write });
     expect(Object.keys(r.library).sort()).toEqual([A, B]);
-    expect(write).toHaveBeenCalledWith('t', 'f', r.library);
+    expect(write).toHaveBeenCalledWith('t', 'f', r.library, {});
   });
 
   it('ログイン切れなら一度だけ取り直して再試行する', async () => {

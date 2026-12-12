@@ -24,9 +24,34 @@ export interface Video {
   aiError?: string;
   /** 削除した時刻。同期のために記録だけ残す（一覧には出さない）。 */
   deletedAt?: number;
+  /** お気に入りチャンネルの新着で、まだ「残す／いらない」を選んでいないもの */
+  inbox?: boolean;
+  /** YouTubeでの公開日時（チャンネルから取り込んだ動画のみ） */
+  publishedAt?: number;
+  /** 取り込み元のチャンネルID */
+  channelId?: string;
 }
 
 export type Library = Record<string, Video>;
+
+/** お気に入りチャンネル（同期のたびに新着を確認する） */
+export interface Channel {
+  id: string;
+  title: string;
+  handle?: string;
+  uploads: string;
+  addedAt: number;
+  updatedAt: number;
+  deletedAt?: number;
+}
+
+export type Channels = Record<string, Channel>;
+
+export function activeChannels(chs: Channels): Channel[] {
+  return Object.values(chs)
+    .filter((c) => !c.deletedAt)
+    .sort((a, b) => a.title.localeCompare(b.title, 'ja'));
+}
 
 export function newVideo(id: string, now: number, init: Partial<Video> = {}): Video {
   return {
@@ -46,8 +71,62 @@ export function newVideo(id: string, now: number, init: Partial<Video> = {}): Vi
 /** 表示対象（削除済みでない）動画を新しい順に返す */
 export function activeVideos(lib: Library): Video[] {
   return Object.values(lib)
-    .filter((v) => !v.deletedAt)
+    .filter((v) => !v.deletedAt && !v.inbox)
     .sort((a, b) => b.addedAt - a.addedAt);
+}
+
+/** 「新着」箱の動画（新しい順） */
+export function inboxVideos(lib: Library): Video[] {
+  return Object.values(lib)
+    .filter((v) => !v.deletedAt && v.inbox)
+    .sort((a, b) => (b.publishedAt ?? b.addedAt) - (a.publishedAt ?? a.addedAt));
+}
+
+export interface UploadEntry {
+  videoId: string;
+  title: string;
+  channelTitle: string;
+  publishedAt: number;
+}
+
+export interface UploadImportResult {
+  added: number;
+  /** 登録済み（または以前に削除した）ため取り込まなかった数 */
+  skipped: number;
+}
+
+/**
+ * チャンネルの投稿動画を取り込む。チャンネル名をタグにする。
+ * 登録済みの動画と、以前に削除した（いらないと選んだ）動画は取り込まない。
+ * inbox: true なら「新着」箱に入れる。
+ */
+export function importUploads(
+  lib: Library,
+  items: UploadEntry[],
+  o: { now: number; channelId: string; tag: string; inbox: boolean },
+): UploadImportResult {
+  const r: UploadImportResult = { added: 0, skipped: 0 };
+  const tags = normalizeTags([o.tag]);
+  for (const it of items) {
+    if (lib[it.videoId]) {
+      r.skipped++;
+      continue;
+    }
+    lib[it.videoId] = newVideo(it.videoId, o.now, {
+      title: it.title,
+      channel: it.channelTitle,
+      tags,
+      // チャンネルから取り込んだ動画は、公開日の順に並ぶようにする
+      addedAt: o.inbox ? o.now : it.publishedAt || o.now,
+      publishedAt: it.publishedAt,
+      channelId: o.channelId,
+      status: 'ok',
+      checkedAt: o.now,
+      inbox: o.inbox || undefined,
+    });
+    r.added++;
+  }
+  return r;
 }
 
 export function normalizeTags(tags: string[]): string[] {
