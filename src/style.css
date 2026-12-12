@@ -39,6 +39,10 @@ a { color: inherit; }
   padding: 0.6rem 0.8rem; border-radius: 10px;
   border: 1px solid var(--line); background: var(--panel);
 }
+.sync { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.sync-btn { background: #1f6feb; border-color: #1f6feb; color: #fff; white-space: nowrap; }
+.sync-info { color: var(--muted); font-size: 0.78rem; display: flex; gap: 0.4rem; align-items: center; }
+.linklike { background: none; border: none; padding: 0; color: #7fb0ff; font-size: inherit; text-decoration: underline; }
 .actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
 
 .tags { display: flex; gap: 0.4rem; overflow-x: auto; padding: 0.6rem 1rem; }
@@ -91,6 +95,8 @@ main { padding: 0 1rem 3rem; }
 @media (max-width: 600px) {
   .top { padding: 0.6rem; }
   .actions { width: 100%; }
+  .sync { width: 100%; }
+  .sync-btn { flex: 1; }
   .actions button { flex: 1; font-size: 0.82rem; padding: 0.45rem 0.4rem; }
   main, .tags { padding-left: 0.6rem; padding-right: 0.6rem; }
   .grid { grid-template-columns: 1fr; }

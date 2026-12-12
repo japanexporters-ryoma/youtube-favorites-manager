@@ -5,6 +5,9 @@ import { checkMany, checkVideo } from './lib/linkcheck';
 import { activeVideos, importBookmarks, newVideo, parseTagInput, type Library, type Video } from './lib/library';
 import { searchVideos, tagCounts } from './lib/search';
 import { extractVideoId, thumbnailUrl } from './lib/youtube';
+import { forgetToken, getAccessToken, isConfigured, rememberedEmail, signOut } from './lib/auth';
+import { syncLibrary } from './lib/sync';
+import { mergeLibraries } from './lib/merge';
 
 // ---- 状態 ----
 let lib: Library = {};
@@ -12,6 +15,7 @@ let query = '';
 let activeTag: string | undefined;
 let onlyDead = false;
 let checking = false;
+let syncing = false;
 
 // ---- DOM作成の小さな補助（innerHTMLを使わず、タイトル等に含まれる記号で壊れないようにする） ----
 type Attrs = Record<string, string | boolean | ((e: Event) => void) | undefined>;
@@ -67,6 +71,7 @@ function render() {
     'header',
     { class: 'top' },
     h('h1', {}, 'お気に入り動画'),
+    syncArea(),
     searchInput,
     h(
       'div',
@@ -331,6 +336,67 @@ async function runLinkCheck(opts: { onlyUnchecked?: boolean } | Event = {}) {
   );
 }
 
+// ---- Googleログインと同期 ----
+function lastSyncLabel(): string {
+  const t = Number(localStorage.getItem('last-sync') ?? 0);
+  if (!t) return 'まだ同期していません';
+  const d = new Date(t);
+  return `最終同期 ${d.toLocaleDateString('ja-JP', { month: 'numeric', day: 'numeric' })} ${d.toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })}`;
+}
+
+function syncArea() {
+  const email = rememberedEmail();
+  return h(
+    'div',
+    { class: 'sync' },
+    h(
+      'button',
+      { class: 'sync-btn', onclick: runSync, disabled: syncing || !isConfigured(), title: isConfigured() ? 'Googleドライブとデータを同期します' : 'Googleログインの設定がまだです' },
+      syncing ? '同期中…' : email ? '⟳ 同期' : 'Googleでログインして同期',
+    ),
+    h(
+      'span',
+      { class: 'sync-info' },
+      email ? `${email}・${lastSyncLabel()}` : '',
+      email ? h('button', { class: 'linklike', onclick: logout }, 'ログアウト') : null,
+    ),
+  );
+}
+
+async function runSync() {
+  if (syncing) return;
+  syncing = true;
+  render();
+  try {
+    const before = activeVideos(lib).length;
+    const result = await syncLibrary(lib, { getToken: () => getAccessToken(true), onAuthError: forgetToken });
+    // 同期中にこの端末で編集された分を失わないよう、最新の状態ともう一度まとめてから保存する
+    lib = mergeLibraries(lib, result.library).merged;
+    await persist();
+    localStorage.setItem('last-sync', String(Date.now()));
+    const after = activeVideos(lib).length;
+    const diff = after - before;
+    toast(
+      `同期しました。` +
+        (result.stats.fromRemote > 0 ? `ドライブから ${result.stats.fromRemote} 件を反映` : 'ドライブからの変更はありません') +
+        (diff !== 0 ? `（一覧は ${before} → ${after} 件）` : '') +
+        (result.uploaded ? '。この端末の内容もドライブに保存しました。' : '。'),
+      'sync',
+    );
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '同期に失敗しました。', 'sync');
+  } finally {
+    syncing = false;
+    render();
+  }
+}
+
+function logout() {
+  if (!confirm('Googleからログアウトしますか？この端末のデータは消えません。')) return;
+  signOut();
+  render();
+}
+
 // ---- バックアップ ----
 function exportBackup() {
   const blob = new Blob([JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), library: lib }, null, 2)], { type: 'application/json' });
@@ -340,5 +406,8 @@ function exportBackup() {
 }
 
 // ---- 起動 ----
+if ('serviceWorker' in navigator && import.meta.env.PROD) {
+  navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
 lib = await loadLibrary();
 render();
