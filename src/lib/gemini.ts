@@ -95,7 +95,8 @@ const PROMPT = `あなたは動画の内容を整理するアシスタントで�
 - summary: 動画全体の要約（3〜5文）
 - points: 動画で語られている具体的な内容・要点（5〜10個、各1文）。数字・固有名詞・手順などは具体的に。
 - keywords: 検索に使えるキーワード（人名・商品名・地名・専門用語・話題など、10〜20個）
-- tags: 動画を分類するための短いタグ（2〜3個。例: 料理, 筋トレ, 投資, 音楽）。下の「既存のタグ」に合うものがあれば、新しく作らずにそれを使う
+- tags: 動画を分類するタグ（2〜4個）。1つ目は動画の主題そのもの（中心的に扱っている製品名・サービス名・人名・技術名など。動画内の表記どおり。例: Manus, ChatGPT, iPhone）。残りは大きなジャンル（例: AI, 料理, 投資, 音楽）。
+  下の「既存のタグ」に同じ意味のものがあればその表記を使う。ただし、綴りや響きが似ているだけのタグや、動画で扱っていない内容のタグは絶対に使わない
 - chapters: 主な場面の開始時刻（秒）と、その場面の内容（3〜10個）
 動画で実際に話されている・映っている内容だけを書き、推測で補わないでください。`;
 
@@ -181,11 +182,11 @@ export function parseResponse(body: string, model: string, now = Date.now()): Ai
     throw new GeminiError('要約の形式が読み取れませんでした。もう一度お試しください。', 'other');
   }
   const strs = (a: unknown) => (Array.isArray(a) ? a.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map((x) => x.trim()) : []);
-  return {
+  const base: AiSummary = {
     summary: typeof parsed.summary === 'string' ? parsed.summary.trim() : '',
     points: strs(parsed.points),
     keywords: strs(parsed.keywords),
-    tags: strs(parsed.tags).slice(0, 3),
+    tags: [] as string[],
     chapters: Array.isArray(parsed.chapters)
       ? parsed.chapters
           .filter((c) => c && Number.isFinite(Number(c.t)) && typeof c.text === 'string')
@@ -195,6 +196,28 @@ export function parseResponse(body: string, model: string, now = Date.now()): Ai
     model,
     createdAt: now,
   };
+  base.tags = refineTags(strs(parsed.tags), base);
+  return base;
+}
+
+const norm = (t: string) => t.normalize('NFKC').toLowerCase();
+
+/**
+ * AIのタグを要約の中身と照らし合わせて整える。
+ * - 英字を含むタグ（製品名・サービス名など）は、要約・要点・キーワードに出てこなければ外す（例: Manusの動画に付いた「Muse」）
+ * - 要約と要点に3回以上出てくるキーワードがタグに無ければ、主題として先頭に足す（例: 「Manus」）
+ */
+export function refineTags(tags: string[], ai: Pick<AiSummary, 'summary' | 'points' | 'keywords' | 'chapters'>): string[] {
+  const body = norm([ai.summary, ...ai.points, ...ai.chapters.map((c) => c.text)].join('\n'));
+  const corpus = `${body}\n${norm(ai.keywords.join('\n'))}`;
+  const kept = tags.filter((t) => !/[a-z]/i.test(t) || corpus.includes(norm(t)));
+  const count = (w: string) => body.split(norm(w)).length - 1;
+  const main = ai.keywords
+    .filter((k) => k.length <= 20 && !kept.some((t) => norm(t) === norm(k)))
+    .map((k) => ({ k, n: count(k) }))
+    .filter((x) => x.n >= 3)
+    .sort((a, b) => b.n - a.n)[0];
+  return (main ? [main.k, ...kept] : kept).slice(0, 4);
 }
 
 function toError(status: number, body: string): GeminiError {

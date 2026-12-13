@@ -2,7 +2,7 @@ import './style.css';
 import { parseChromeBookmarks } from './lib/bookmarks';
 import { loadChannels, loadLibrary, saveChannels, saveLibrary } from './lib/db';
 import { checkMany, checkVideo } from './lib/linkcheck';
-import { activeChannels, activeVideos, importBookmarks, importUploads, inboxVideos, newVideo, parseTagInput, pendingAiVideos, stripTombstones, withAiSummary, tombstone, type Channel, type Channels, type Library, type Video } from './lib/library';
+import { activeChannels, activeVideos, importBookmarks, importUploads, inboxVideos, newVideo, parseTagInput, pendingAiVideos, allTags, cleanupAiTags, stripTombstones, withAiSummary, tombstone, type Channel, type Channels, type Library, type Video } from './lib/library';
 import { fetchVideoInfo, listUploads, parseChannelInput, REFRESH_AFTER_MS, resolveChannel, YOUTUBE_API_KEY, type VideoInfo } from './lib/ytdata';
 import { formatResetTime, nextQuotaReset } from './lib/quota';
 import { search, tagCounts, type AiFilter, type SearchHit, type SortOrder, type Snippet } from './lib/search';
@@ -10,7 +10,7 @@ import { extractVideoId, thumbnailUrl } from './lib/youtube';
 import { forgetToken, getAccessToken, isConfigured, rememberedEmail, signOut } from './lib/auth';
 import { syncLibrary } from './lib/sync';
 import { mergeChannels, mergeLibraries } from './lib/merge';
-import { formatTime, GeminiError, getApiKey, getModel, listModels, pickModel, setApiKey, setModel, summarizeVideo, type AiSummary } from './lib/gemini';
+import { formatTime, GeminiError, refineTags, getApiKey, getModel, listModels, pickModel, setApiKey, setModel, summarizeVideo, type AiSummary } from './lib/gemini';
 import { runQueue } from './lib/aiqueue';
 
 // ---- 状態 ----
@@ -428,7 +428,7 @@ async function saveAi(id: string, ai: AiSummary) {
 }
 
 function existingTags(): string[] {
-  return tagCounts(activeVideos(lib)).map(([t]) => t);
+  return allTags(lib);
 }
 
 async function summarizeOne(id: string) {
@@ -1055,7 +1055,7 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
 }
 lib = await loadLibrary();
 channels = await loadChannels();
-if (stripTombstones(lib) + requeueTransientErrors() > 0) await persist();
+if (stripTombstones(lib) + requeueTransientErrors() + cleanupAiTags(lib, refineTags, Date.now()) > 0) await persist();
 await ensureConsent();
 render();
 maybeAutoSummarize();

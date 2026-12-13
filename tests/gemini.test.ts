@@ -32,7 +32,7 @@ describe('parseResponse', () => {
       'm',
       5,
     );
-    expect(r).toEqual({ summary: '要約', points: ['a'], keywords: ['k'], tags: ['1', '2', '3'], chapters: [{ t: 0, text: '冒頭' }, { t: 90, text: '後半' }], model: 'm', createdAt: 5 });
+    expect(r).toEqual({ summary: '要約', points: ['a'], keywords: ['k'], tags: ['1', '2', '3', '4'], chapters: [{ t: 0, text: '冒頭' }, { t: 90, text: '後半' }], model: 'm', createdAt: 5 });
   });
   it('ブロックされた場合は動画のエラー', () => {
     expect(() => parseResponse(JSON.stringify({ promptFeedback: { blockReason: 'SAFETY' } }), 'm')).toThrow(GeminiError);
@@ -85,5 +85,38 @@ describe('既存タグの再利用', () => {
   it('既存のタグ一覧をプロンプトに入れる', () => {
     const text = (buildRequest('aaaaaaaaaaa', true, ['料理', '筋トレ']).contents[0].parts[1] as { text: string }).text;
     expect(text).toContain('既存のタグ: 料理, 筋トレ');
+  });
+});
+
+import { refineTags } from '../src/lib/gemini';
+import { withAiSummary, cleanupAiTags, newVideo, allTags } from '../src/lib/library';
+
+describe('タグの精度', () => {
+  const manus = {
+    summary: 'この動画では、AIエージェント「Manus」の基本機能を解説します。Manusは自ら計画を立てます。',
+    points: ['Manusの特徴は完遂能力', 'MCPでGmailと連携'],
+    keywords: ['Manus', 'AIエージェント', 'MCP', 'Gmail'],
+    chapters: [{ t: 0, text: 'Manusとは' }],
+  };
+  it('内容に出てこない英字のタグ（Muse）を外し、主題（Manus）を先頭に足す', () => {
+    expect(refineTags(['AI', 'Muse'], manus)).toEqual(['Manus', 'AI']);
+  });
+  it('内容に出てくる英字のタグや日本語のジャンルは残す', () => {
+    expect(refineTags(['Manus', 'AI', '仕事効率化'], manus)).toEqual(['Manus', 'AI', '仕事効率化']);
+  });
+  it('再要約ではAIのタグを入れ替え、チャンネル名と自分のタグは残す', () => {
+    const v = { ...newVideo('aaaaaaaaaaa', 1, { tags: ['ch', 'お気に入り', 'Muse', 'AI'], channel: 'ch' }), ai: { ...manus, tags: ['Muse', 'AI'], model: 'm', createdAt: 1 } };
+    const next = withAiSummary(v, { ...manus, tags: ['Manus', 'AI'], model: 'm', createdAt: 2 }, 5);
+    expect(next.tags).toEqual(['ch', 'お気に入り', 'Manus', 'AI']);
+  });
+  it('既存の動画のタグを掃除する', () => {
+    const lib = { aaaaaaaaaaa: { ...newVideo('aaaaaaaaaaa', 1, { tags: ['Muse', 'AI'] }), ai: { ...manus, tags: ['Muse', 'AI'], model: 'm', createdAt: 1 } } };
+    expect(cleanupAiTags(lib, refineTags, 9)).toBe(1);
+    expect(lib.aaaaaaaaaaa.tags).toEqual(['Manus', 'AI']);
+    expect(cleanupAiTags(lib, refineTags, 10)).toBe(0);
+  });
+  it('チャンネル名のタグはGeminiに渡さない', () => {
+    const lib = { aaaaaaaaaaa: newVideo('aaaaaaaaaaa', 1, { tags: ['【さき】のAIでええやん。', 'AI'], channel: '【さき】のAIでええやん。' }) };
+    expect(allTags(lib)).toEqual(['AI']);
   });
 });

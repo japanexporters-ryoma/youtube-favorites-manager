@@ -94,14 +94,32 @@ export function pendingAiVideos(lib: Library): Video[] {
 
 /** AI要約を保存する。初めての要約ならAIのタグも自動で付ける。 */
 export function withAiSummary(v: Video, ai: AiSummary, now: number): Video {
-  const tags = v.ai ? v.tags : normalizeTags([...v.tags, ...ai.tags]);
-  return { ...v, ai, tags, aiError: undefined, updatedAt: now };
+  // 再要約のときは、前回AIが付けたタグを新しいものに入れ替える（チャンネル名のタグや自分で付けたタグは残す）
+  const old = new Set((v.ai?.tags ?? []).map((t) => t.toLowerCase()));
+  const keep = v.tags.filter((t) => !old.has(t.toLowerCase()) || t === v.channel);
+  return { ...v, ai, tags: normalizeTags([...keep, ...ai.tags]), aiError: undefined, updatedAt: now };
+}
+
+/** 以前の版で付いた、内容と合わないAIタグを外し、主題のタグを足す。変えた本数を返す。 */
+export function cleanupAiTags(lib: Library, refine: (tags: string[], ai: AiSummary) => string[], now: number): number {
+  let n = 0;
+  for (const v of Object.values(lib)) {
+    if (v.deletedAt || !v.ai) continue;
+    const next = refine(v.ai.tags, v.ai);
+    if (next.join('\n') === v.ai.tags.join('\n')) continue;
+    lib[v.id] = withAiSummary(v, { ...v.ai, tags: next }, now);
+    n++;
+  }
+  return n;
 }
 
 /** 全動画のタグ（多い順）。要約時にGeminiへ「既存のタグ」として渡す。 */
 export function allTags(lib: Library): string[] {
+  // チャンネル名のタグはAIに渡さない（内容の分類ではないため、似た名前に引っ張られる原因になる）
+  const channelNames = new Set(Object.values(lib).map((v) => v.channel.toLowerCase()).filter(Boolean));
   const count = new Map<string, number>();
-  for (const v of Object.values(lib)) if (!v.deletedAt && !v.inbox) for (const t of v.tags) count.set(t, (count.get(t) ?? 0) + 1);
+  for (const v of Object.values(lib))
+    if (!v.deletedAt && !v.inbox) for (const t of v.tags) if (!channelNames.has(t.toLowerCase())) count.set(t, (count.get(t) ?? 0) + 1);
   return [...count.entries()].sort((a, b) => b[1] - a[1]).map(([t]) => t);
 }
 
