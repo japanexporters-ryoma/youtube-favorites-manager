@@ -95,7 +95,7 @@ const PROMPT = `あなたは動画の内容を整理するアシスタントで�
 - summary: 動画全体の要約（3〜5文）
 - points: 動画で語られている具体的な内容・要点（5〜10個、各1文）。数字・固有名詞・手順などは具体的に。
 - keywords: 検索に使えるキーワード（人名・商品名・地名・専門用語・話題など、10〜20個）
-- tags: 動画を分類するタグ（2〜4個）。1つ目は動画の主題そのもの（中心的に扱っている製品名・サービス名・人名・技術名など。動画内の表記どおり。例: Manus, ChatGPT, iPhone）。残りは大きなジャンル（例: AI, 料理, 投資, 音楽）。
+- tags: 動画を分類するタグ（内容に応じて2〜10個。無理に数を増やさない）。1つ目は動画の主題そのもの（中心的に扱っている製品名・サービス名・人名・技術名など。動画内の表記どおり。例: Manus, ChatGPT, iPhone）。続けて、動画で大きく扱っている他の製品・サービス・人物・テーマ、最後に大きなジャンル（例: AI, 料理, 投資, 音楽）。
   下の「既存のタグ」に同じ意味のものがあればその表記を使う。ただし、綴りや響きが似ているだけのタグや、動画で扱っていない内容のタグは絶対に使わない
 - chapters: 主な場面の開始時刻（秒）と、その場面の内容（3〜10個）
 動画で実際に話されている・映っている内容だけを書き、推測で補わないでください。`;
@@ -200,6 +200,9 @@ export function parseResponse(body: string, model: string, now = Date.now()): Ai
   return base;
 }
 
+/** 1本の動画にAIが付けるタグの上限 */
+export const MAX_TAGS = 10;
+
 const norm = (t: string) => t.normalize('NFKC').toLowerCase();
 
 /**
@@ -217,7 +220,7 @@ export function refineTags(tags: string[], ai: Pick<AiSummary, 'summary' | 'poin
     .map((k) => ({ k, n: count(k) }))
     .filter((x) => x.n >= 3)
     .sort((a, b) => b.n - a.n)[0];
-  return (main ? [main.k, ...kept] : kept).slice(0, 4);
+  return (main ? [main.k, ...kept] : kept).slice(0, MAX_TAGS);
 }
 
 function toError(status: number, body: string): GeminiError {

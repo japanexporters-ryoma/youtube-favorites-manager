@@ -32,7 +32,7 @@ describe('parseResponse', () => {
       'm',
       5,
     );
-    expect(r).toEqual({ summary: '要約', points: ['a'], keywords: ['k'], tags: ['1', '2', '3', '4'], chapters: [{ t: 0, text: '冒頭' }, { t: 90, text: '後半' }], model: 'm', createdAt: 5 });
+    expect(r).toEqual({ summary: '要約', points: ['a'], keywords: ['k'], tags: ['1', '2', '3', '4', '5', '6'], chapters: [{ t: 0, text: '冒頭' }, { t: 90, text: '後半' }], model: 'm', createdAt: 5 });
   });
   it('ブロックされた場合は動画のエラー', () => {
     expect(() => parseResponse(JSON.stringify({ promptFeedback: { blockReason: 'SAFETY' } }), 'm')).toThrow(GeminiError);
