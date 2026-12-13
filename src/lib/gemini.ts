@@ -20,7 +20,8 @@ export interface AiSummary {
   createdAt: number;
 }
 
-export type GeminiErrorKind = 'auth' | 'quota' | 'video' | 'other';
+/** busy: Geminiの混雑や通信の一時的な失敗（時間をおけば成功する） */
+export type GeminiErrorKind = 'auth' | 'quota' | 'video' | 'busy' | 'other';
 export class GeminiError extends Error {
   readonly kind: GeminiErrorKind;
   constructor(message: string, kind: GeminiErrorKind) {
@@ -209,6 +210,8 @@ function toError(status: number, body: string): GeminiError {
     return new GeminiError('Geminiの無料枠の上限に達しました。しばらく待つか、明日また続きを実行してください。', 'quota');
   if (status === 400 || status === 404)
     return new GeminiError(`この動画は要約できませんでした（${message || status}）。非公開・年齢制限・長すぎる動画などの可能性があります。`, 'video');
+  if (status >= 500 || status === 408)
+    return new GeminiError(`Geminiが混み合っています（${status}）。時間をおいて自動でやり直します。`, 'busy');
   return new GeminiError(`Geminiとの通信に失敗しました（${status}${message ? `: ${message}` : ''}）。`, 'other');
 }
 

@@ -66,7 +66,7 @@ export async function runDaily(d: DailyDeps): Promise<DailyResult> {
   const pendingAfter = pendingAiVideos(lib).length;
   log(
     `要約 ${r.done} 本、失敗 ${r.failed} 本。残り ${pendingAfter} 本。` +
-      (r.stoppedBy === 'quota' ? '今日の無料枠を使い切ったので、続きは明日です。' : r.stoppedBy === 'auth' ? `APIキーを確認してください：${r.message}` : ''),
+      (r.stoppedBy === 'quota' ? '今日の無料枠を使い切ったので、続きは明日です。' : r.stoppedBy === 'busy' || r.deferred ? 'Geminiが混み合っていた分は、次の回にやり直します。' : r.stoppedBy === 'auth' ? `APIキーを確認してください：${r.message}` : ''),
   );
   return { ...r, pendingBefore: pending.length, pendingAfter };
 }

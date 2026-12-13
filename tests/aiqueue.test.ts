@@ -8,13 +8,13 @@ const base = { onSuccess: vi.fn(), onVideoError: vi.fn(), sleep: async () => {} 
 describe('runQueue', () => {
   it('全部成功', async () => {
     const r = await runQueue(['a', 'b'], { ...base, summarize: async () => S });
-    expect(r).toEqual({ done: 2, failed: 0 });
+    expect(r).toEqual({ done: 2, failed: 0, deferred: 0 });
   });
 
   it('動画ごとの失敗は記録して続ける', async () => {
     const onVideoError = vi.fn();
     const r = await runQueue(['a', 'b'], { ...base, onVideoError, summarize: async (id) => { if (id === 'a') throw new GeminiError('x', 'video'); return S; } });
-    expect(r).toEqual({ done: 1, failed: 1 });
+    expect(r).toEqual({ done: 1, failed: 1, deferred: 0 });
     expect(onVideoError).toHaveBeenCalledOnce();
   });
 
@@ -40,5 +40,51 @@ describe('runQueue', () => {
     const ac = new AbortController();
     const r = await runQueue(['a', 'b', 'c'], { ...base, signal: ac.signal, summarize: async () => { ac.abort(); return S; } });
     expect(r).toMatchObject({ done: 1, stoppedBy: 'aborted' });
+  });
+});
+
+describe('runQueue 混雑（503）', () => {
+  it('混雑は待ってやり直し、成功すればエラーにしない', async () => {
+    let n = 0;
+    const onVideoError = vi.fn();
+    const r = await runQueue(['a'], {
+      summarize: async () => {
+        if (n++ < 2) throw new GeminiError('busy', 'busy');
+        return {} as AiSummary;
+      },
+      onSuccess: () => {},
+      onVideoError,
+      sleep: async () => {},
+    });
+    expect(r).toMatchObject({ done: 1, failed: 0, deferred: 0 });
+    expect(onVideoError).not.toHaveBeenCalled();
+  });
+
+  it('やり直してもだめなら後回し（エラーとして記録しない）、3本続けば止める', async () => {
+    const onVideoError = vi.fn();
+    const r = await runQueue(['a', 'b', 'c', 'd'], {
+      summarize: async () => {
+        throw new GeminiError('busy', 'busy');
+      },
+      onSuccess: () => {},
+      onVideoError,
+      sleep: async () => {},
+    });
+    expect(r).toMatchObject({ done: 0, failed: 0, deferred: 3, stoppedBy: 'busy' });
+    expect(onVideoError).not.toHaveBeenCalled();
+  });
+
+  it('通信の途切れ（TypeError）も一時的なものとして扱う', async () => {
+    const onVideoError = vi.fn();
+    const r = await runQueue(['a'], {
+      summarize: async () => {
+        throw new TypeError('Failed to fetch');
+      },
+      onSuccess: () => {},
+      onVideoError,
+      sleep: async () => {},
+    });
+    expect(r.deferred).toBe(1);
+    expect(onVideoError).not.toHaveBeenCalled();
   });
 });

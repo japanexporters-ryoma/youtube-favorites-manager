@@ -97,6 +97,7 @@ function render() {
       h('button', { onclick: openImportDialog }, 'ブックマーク取り込み'),
       h('button', { onclick: runLinkCheck, disabled: checking }, checking ? '確認中…' : 'リンク切れ確認'),
       aiButton(),
+      retryErrorsButton(),
       h('button', { onclick: exportBackup, title: '全データをJSONファイルで保存' }, 'バックアップ'),
     ),
   );
@@ -358,6 +359,38 @@ function aiButton() {
   return h('button', { onclick: () => runAiQueue(true), disabled: n === 0, title: '未要約の動画を要約します' }, `AI要約（未処理 ${n}）`);
 }
 
+function retryErrorsButton() {
+  const failed = Object.values(lib).filter((v) => !v.deletedAt && !v.ai && v.aiError);
+  if (failed.length === 0 || !getApiKey()) return null;
+  return h(
+    'button',
+    {
+      title: '「AI要約できませんでした」の動画を、もう一度まとめて要約します',
+      disabled: !!aiRun,
+      onclick: async () => {
+        const now = Date.now();
+        for (const v of failed) lib[v.id] = { ...lib[v.id], aiError: undefined, updatedAt: now };
+        await persist();
+        void runAiQueue(true);
+      },
+    },
+    `⚠ 要約できなかった ${failed.length} 件を再試行`,
+  );
+}
+
+/** 以前の版では混雑（503など）も「要約できませんでした」として残していたので、要約待ちに戻す */
+function requeueTransientErrors(): number {
+  let n = 0;
+  const now = Date.now();
+  for (const v of Object.values(lib)) {
+    if (!v.deletedAt && !v.ai && v.aiError && /（5\d\d|混み合って|Failed to fetch|NetworkError|Load failed/.test(v.aiError)) {
+      lib[v.id] = { ...v, aiError: undefined, updatedAt: now };
+      n++;
+    }
+  }
+  return n;
+}
+
 let resumeTimer: ReturnType<typeof setTimeout> | undefined;
 let autoStoppedByUser = false;
 
@@ -458,6 +491,13 @@ async function runAiQueue(manual: boolean) {
     render();
     toast(`${head}。今日の無料枠を使い切りました。残り ${pendingAi().length} 件は ${formatResetTime(until)} 以降にアプリを開くと自動で続けます。`, 'ai');
     maybeAutoSummarize(); // 開いたままなら再開時刻にタイマーで続ける
+  } else if (r.stoppedBy === 'busy' || (r.deferred ?? 0) > 0) {
+    // Geminiの混雑。エラーにはせず、少し時間をおいて自動で続ける
+    const until = Date.now() + 15 * 60 * 1000;
+    localStorage.setItem('ai-paused-until', String(until));
+    render();
+    toast(`${head}。Geminiが混み合っているため、残りは ${formatResetTime(until)} ごろに自動で再開します。`, 'ai');
+    maybeAutoSummarize();
   } else if (r.stoppedBy === 'auth') toast(`${head}。${r.message ?? ''}`, 'ai');
   else if (r.stoppedBy === 'aborted') {
     autoStoppedByUser = true; // 中止したら、この画面を開き直すまで自動では始めない
@@ -1015,7 +1055,7 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
 }
 lib = await loadLibrary();
 channels = await loadChannels();
-if (stripTombstones(lib) > 0) await persist();
+if (stripTombstones(lib) + requeueTransientErrors() > 0) await persist();
 await ensureConsent();
 render();
 maybeAutoSummarize();
