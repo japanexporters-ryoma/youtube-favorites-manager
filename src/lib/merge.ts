@@ -1,6 +1,6 @@
 // 2つのライブラリ（この端末とGoogleドライブ）を1つにまとめる
 
-import type { Channels, Library, Prefs, Video } from './library';
+import type { Library, Prefs, Video } from './library';
 
 export interface MergeStats {
   /** ドライブ側から新しく来た／更新された動画の数 */
@@ -72,9 +72,9 @@ export function mergePrefs(local: Prefs | undefined, remote: Prefs | undefined):
   return local.updatedAt >= remote.updatedAt ? local : remote;
 }
 
-/** チャンネルは「最後に編集された方」を採用するだけ */
-export function mergeChannels(local: Channels, remote: Channels): Channels {
-  const out: Channels = { ...remote };
+/** チャンネルやフォルダは「最後に編集された方」を採用するだけ */
+export function mergeChannels<T extends { updatedAt: number }>(local: Record<string, T>, remote: Record<string, T>): Record<string, T> {
+  const out: Record<string, T> = { ...remote };
   for (const [id, c] of Object.entries(local)) {
     const r = remote[id];
     if (!r || c.updatedAt >= r.updatedAt) out[id] = c;

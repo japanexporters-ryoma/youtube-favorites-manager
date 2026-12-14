@@ -1,6 +1,6 @@
 // 端末内への保存（IndexedDB）。同期はステップ2でGoogleドライブと行う。
 
-import { emptyPrefs, type Channels, type Library, type Prefs } from './library';
+import { emptyPrefs, type Channels, type Folders, type Library, type Prefs } from './library';
 
 const DB_NAME = 'yt-favorites';
 const STORE = 'kv';
@@ -38,5 +38,7 @@ export const loadLibrary = () => load<Library>(KEY, {});
 export const saveLibrary = (lib: Library) => save(KEY, lib);
 export const loadChannels = () => load<Channels>('channels', {});
 export const saveChannels = (chs: Channels) => save('channels', chs);
+export const loadFolders = () => load<Folders>('folders', {});
+export const saveFolders = (fs: Folders) => save('folders', fs);
 export const loadPrefs = () => load<Prefs>('prefs', emptyPrefs());
 export const savePrefs = (p: Prefs) => save('prefs', p);

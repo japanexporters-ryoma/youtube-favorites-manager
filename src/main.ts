@@ -1,8 +1,8 @@
 import './style.css';
 import { parseChromeBookmarks } from './lib/bookmarks';
-import { loadChannels, loadLibrary, loadPrefs, saveChannels, saveLibrary, savePrefs } from './lib/db';
+import { loadChannels, loadFolders, loadLibrary, loadPrefs, saveChannels, saveFolders, saveLibrary, savePrefs } from './lib/db';
 import { checkMany, checkVideo } from './lib/linkcheck';
-import { activeChannels, activeVideos, importBookmarks, importUploads, inboxVideos, newVideo, parseTagInput, pendingAiVideos, allTags, cleanupAiTags, stripTombstones, withAiSummary, tombstone, withFormat, type Channel, type Channels, type Library, type Prefs, type Video, emptyPrefs } from './lib/library';
+import { activeChannels, activeVideos, importBookmarks, importUploads, inboxVideos, newVideo, parseTagInput, pendingAiVideos, allTags, cleanupAiTags, stripTombstones, withAiSummary, tombstone, withFormat, type Channel, type Channels, type Library, type Prefs, type Video, emptyPrefs, childFolders, folderAndDescendants, folderPath, folderTree, type Folder, type Folders } from './lib/library';
 import { classifyFormats, fetchVideoInfo, listUploads, parseChannelInput, REFRESH_AFTER_MS, resolveChannel, YOUTUBE_API_KEY, type VideoInfo } from './lib/ytdata';
 import { formatResetTime, nextQuotaReset } from './lib/quota';
 import { search, tagCounts, type AiFilter, type SearchHit, type SortOrder, type Snippet } from './lib/search';
@@ -17,6 +17,9 @@ import { runQueue } from './lib/aiqueue';
 let lib: Library = {};
 let channels: Channels = {};
 let prefs: Prefs = emptyPrefs();
+let folders: Folders = {};
+/** 表示中のフォルダ（undefined: すべて、'none': 未分類） */
+let activeFolder: string | undefined;
 let viewInbox = false;
 let channelBusy = false;
 let query = '';
@@ -49,6 +52,7 @@ async function persist() {
   await saveLibrary(lib);
   await saveChannels(channels);
   await savePrefs(prefs);
+  await saveFolders(folders);
 }
 
 const toasts = h('div', { class: 'toasts', 'aria-live': 'polite' });
@@ -64,7 +68,8 @@ function toast(message: string, key?: string) {
 
 // ---- 画面 ----
 function render() {
-  const all = activeVideos(lib);
+  if (activeFolder && activeFolder !== 'none' && (!folders[activeFolder] || folders[activeFolder].deletedAt)) activeFolder = undefined;
+  const all = inFolder(activeVideos(lib), activeFolder);
   const inbox = inboxVideos(lib);
   if (viewInbox && inbox.length === 0) viewInbox = false;
   const base = viewInbox ? inbox : all;
@@ -135,7 +140,7 @@ function render() {
   const hadFocus = prev instanceof HTMLInputElement && prev.classList.contains('search');
   const caret = hadFocus ? prev.selectionStart : null;
   const openAi = new Set([...app.querySelectorAll<HTMLElement>('details.ai[open]')].map((d) => d.dataset.id));
-  app.replaceChildren(header, tagBar, list, footer());
+  app.replaceChildren(header, folderBar(), tagBar, list, footer());
   if (hadFocus) {
     searchInput.focus();
     if (caret !== null) searchInput.setSelectionRange(caret, caret);
@@ -155,6 +160,7 @@ function render() {
       h('p', { class: 'count' }, viewInbox ? `新着 ${items.length} 件（☆で一覧に残す、✕で消す）` : `${items.length} 件`),
       viewInbox && h('button', { onclick: () => decideInbox(items.map((x) => x.video.id), true) }, '☆ 表示中をすべて残す'),
       viewInbox && h('button', { onclick: () => decideInbox(items.map((x) => x.video.id), false) }, '✕ 表示中をすべて消す'),
+      !viewInbox && items.length > 0 && h('button', { onclick: () => openMoveDialog(items.map((x) => x.video.id)), title: '今表示している動画をまとめてフォルダに入れます' }, `📁 表示中の ${items.length} 件を移動`),
       select(
         '並び順',
         [
@@ -245,6 +251,20 @@ function card(v: Video, snippet?: Snippet) {
       { class: 'body' },
       h('a', { href: v.url, target: '_blank', rel: 'noopener noreferrer', class: 'title' }, v.title || v.id),
       h('div', { class: 'meta' }, v.channel, statusBadge),
+      v.folderId && folders[v.folderId] && !folders[v.folderId].deletedAt
+        ? h(
+            'button',
+            {
+              class: 'folder-label',
+              onclick: () => {
+                activeFolder = v.folderId;
+                viewInbox = false;
+                render();
+              },
+            },
+            `📁 ${folderPath(folders, v.folderId)}`,
+          )
+        : null,
       v.tags.length > 0 &&
         h(
           'div',
@@ -603,6 +623,144 @@ function openSettingsDialog() {
   );
 }
 
+// ---- フォルダ ----
+const newId = () => crypto.randomUUID().slice(0, 12);
+
+function validFolder(id: string | undefined): boolean {
+  return !!id && !!folders[id] && !folders[id].deletedAt;
+}
+
+function inFolder(videos: Video[], folder: string | undefined): Video[] {
+  if (!folder) return videos;
+  if (folder === 'none') return videos.filter((v) => !validFolder(v.folderId));
+  const ids = folderAndDescendants(folders, folder);
+  return videos.filter((v) => v.folderId && ids.has(v.folderId));
+}
+
+function folderSelect(selected?: string) {
+  return h(
+    'select',
+    { name: 'folder' },
+    h('option', { value: '' }, '（未分類）'),
+    ...folderTree(folders).map(({ folder, depth }) =>
+      h('option', { value: folder.id, selected: folder.id === selected }, `${'　'.repeat(depth)}${depth ? '└ ' : ''}${folder.name}`),
+    ),
+  );
+}
+
+function folderBar() {
+  const videos = activeVideos(lib);
+  const count = (id: string) => inFolder(videos, id).length;
+  const go = (id: string | undefined) => () => {
+    activeFolder = id;
+    activeTag = undefined;
+    viewInbox = false;
+    render();
+  };
+  const current = activeFolder && activeFolder !== 'none' ? activeFolder : undefined;
+  const crumbs: Folder[] = [];
+  for (let f = current ? folders[current] : undefined; f; f = f.parentId ? folders[f.parentId] : undefined) crumbs.unshift(f);
+  const children = childFolders(folders, current);
+  const fchip = (label: string, active: boolean, onclick: () => void, extra = '') =>
+    h('button', { class: `chip folder ${active ? 'active' : ''} ${extra}`, 'aria-pressed': String(active), onclick }, label);
+  const unfiled = inFolder(videos, 'none').length;
+  return h(
+    'nav',
+    { class: 'tags folders', 'aria-label': 'フォルダ' },
+    fchip(`📁 すべて`, !activeFolder, go(undefined)),
+    ...crumbs.map((f) => fchip(`› ${f.name} (${count(f.id)})`, f.id === activeFolder, go(f.id))),
+    ...(activeFolder === 'none' ? [] : children.map((f) => fchip(`📂 ${f.name} (${count(f.id)})`, false, go(f.id)))),
+    !current && folderTree(folders).length > 0 && unfiled > 0 && fchip(`未分類 (${unfiled})`, activeFolder === 'none', go(activeFolder === 'none' ? undefined : 'none')),
+    fchip(folderTree(folders).length ? '⚙ フォルダの管理' : '＋ フォルダを作る', false, openFolderDialog, 'reorder'),
+  );
+}
+
+function openMoveDialog(ids: string[]) {
+  const folder = folderSelect(activeFolder && activeFolder !== 'none' ? activeFolder : undefined);
+  dialog(
+    `${ids.length} 件をフォルダへ移動`,
+    h('div', {}, field('移動先', folder, '「（未分類）」を選ぶと、フォルダから出します。'), h('button', { type: 'button', class: 'linklike', onclick: () => openFolderDialog() }, 'フォルダを作る・管理する')),
+    async () => {
+      const to = folder.value || undefined;
+      const now = Date.now();
+      for (const id of ids) if (lib[id]) lib[id] = { ...lib[id], folderId: to, updatedAt: now };
+      await persist();
+      render();
+      toast(`${ids.length} 件を「${to ? folderPath(folders, to) : '未分類'}」に移動しました。`);
+    },
+    '移動',
+  );
+}
+
+function openFolderDialog() {
+  const box = h('div', { class: 'folder-admin' });
+  const touch = async (f: Folder, patch: Partial<Folder>) => {
+    folders[f.id] = { ...folders[f.id], ...patch, updatedAt: Date.now() };
+    await persist();
+    draw();
+    render();
+  };
+  const create = async (parentId?: string) => {
+    const name = prompt(parentId ? `「${folders[parentId].name}」の中に作るフォルダの名前` : '新しいフォルダの名前')?.trim();
+    if (!name) return;
+    const id = newId();
+    folders[id] = { id, name, parentId, order: childFolders(folders, parentId).length, updatedAt: Date.now() };
+    await persist();
+    draw();
+    render();
+  };
+  const swap = async (f: Folder, dir: -1 | 1) => {
+    const sibs = childFolders(folders, f.parentId);
+    const i = sibs.findIndex((x) => x.id === f.id);
+    const other = sibs[i + dir];
+    if (!other) return;
+    const now = Date.now();
+    sibs.forEach((x, k) => (folders[x.id] = { ...folders[x.id], order: k, updatedAt: now }));
+    folders[f.id] = { ...folders[f.id], order: i + dir };
+    folders[other.id] = { ...folders[other.id], order: i };
+    await persist();
+    draw();
+    render();
+  };
+  const remove = async (f: Folder) => {
+    const ids = folderAndDescendants(folders, f.id);
+    const n = activeVideos(lib).filter((v) => v.folderId && ids.has(v.folderId)).length;
+    if (!confirm(`フォルダ「${folderPath(folders, f.id)}」を削除しますか？` + (ids.size > 1 ? `中のフォルダ ${ids.size - 1} 個も削除されます。` : '') + (n ? `中の動画 ${n} 件は消えずに「未分類」になります。` : ''))) return;
+    const now = Date.now();
+    for (const id of ids) folders[id] = { ...folders[id], deletedAt: now, updatedAt: now };
+    for (const v of Object.values(lib)) if (v.folderId && ids.has(v.folderId)) lib[v.id] = { ...v, folderId: undefined, updatedAt: now };
+    await persist();
+    draw();
+    render();
+  };
+  const draw = () => {
+    const tree = folderTree(folders);
+    box.replaceChildren(
+      h('button', { type: 'button', onclick: () => create() }, '＋ 新しいフォルダ'),
+      tree.length === 0
+        ? h('p', { class: 'note' }, 'まだフォルダはありません。Chromeのブックマークを取り込むと、ブックマークのフォルダがそのまま作られます。')
+        : h(
+            'ul',
+            { class: 'tag-order' },
+            ...tree.map(({ folder: f, depth }) =>
+              h(
+                'li',
+                { style: `margin-left:${depth * 18}px` },
+                h('span', { class: 'name' }, `📂 ${f.name}`),
+                h('button', { type: 'button', title: '名前を変える', onclick: () => { const n = prompt('フォルダの名前', f.name)?.trim(); if (n) void touch(f, { name: n }); } }, '✎'),
+                h('button', { type: 'button', title: '中にフォルダを作る', onclick: () => create(f.id) }, '＋'),
+                h('button', { type: 'button', title: '上へ', onclick: () => swap(f, -1) }, '▲'),
+                h('button', { type: 'button', title: '下へ', onclick: () => swap(f, 1) }, '▼'),
+                h('button', { type: 'button', class: 'danger', title: '削除', onclick: () => remove(f) }, '🗑'),
+              ),
+            ),
+          ),
+    );
+  };
+  draw();
+  dialog('フォルダの管理', box, async () => {}, '閉じる');
+}
+
 // ---- タグの並び替え ----
 function openTagOrderDialog(current: [string, number][]) {
   let order = current.map(([t]) => t);
@@ -705,6 +863,7 @@ function openAddDialog() {
   const channelUrl = h('input', { name: 'channel', placeholder: 'https://www.youtube.com/@…' });
   const tags = h('input', { name: 'tags', placeholder: '例: 料理, 和食' });
   const memo = h('textarea', { name: 'memo', rows: '3' });
+  const folder = folderSelect(activeFolder && activeFolder !== 'none' ? activeFolder : undefined);
   const error = h('p', { class: 'error' });
   dialog(
     '動画を追加',
@@ -713,6 +872,7 @@ function openAddDialog() {
       {},
       h('h3', { class: 'dlg-sub' }, '動画を1本追加'),
       field('YouTube動画のURL', url),
+      folderTree(folders).length > 0 && field('フォルダ', folder),
       field('タグ', tags, 'カンマかスペースで区切ります'),
       field('メモ', memo),
       h('h3', { class: 'dlg-sub' }, 'YouTuberの動画をまとめて追加'),
@@ -763,7 +923,7 @@ function openAddDialog() {
         return true;
       }
       const now = Date.now();
-      const v = newVideo(id, now, { tags: parseTagInput(tags.value), memo: memo.value.trim() });
+      const v = newVideo(id, now, { tags: parseTagInput(tags.value), memo: memo.value.trim(), folderId: folder.value || undefined });
       lib[id] = v;
       await persist();
       render();
@@ -839,9 +999,18 @@ function openEditDialog(v: Video) {
   const title = h('input', { name: 'title', value: v.title });
   const tags = h('input', { name: 'tags', value: v.tags.join(', ') });
   const memo = h('textarea', { name: 'memo', rows: '5' }, v.memo);
-  dialog('動画を編集', h('div', {}, field('タイトル', title), field('タグ', tags, 'カンマかスペースで区切ります'), field('メモ', memo)), async () => {
+  const folder = folderSelect(v.folderId);
+  dialog('動画を編集', h('div', {}, field('タイトル', title), field('フォルダ', folder), field('タグ', tags, 'カンマかスペースで区切ります'), field('メモ', memo)), async () => {
     const newTitle = title.value.trim();
-    lib[v.id] = { ...lib[v.id], customTitle: lib[v.id].customTitle || newTitle !== v.title || undefined, title: newTitle, tags: parseTagInput(tags.value), memo: memo.value.trim(), updatedAt: Date.now() };
+    lib[v.id] = {
+      ...lib[v.id],
+      customTitle: lib[v.id].customTitle || newTitle !== v.title || undefined,
+      title: newTitle,
+      folderId: folder.value || undefined,
+      tags: parseTagInput(tags.value),
+      memo: memo.value.trim(),
+      updatedAt: Date.now(),
+    };
     await persist();
     render();
   });
@@ -858,12 +1027,12 @@ function openImportDialog() {
   );
   dialog(
     'Chromeのブックマークを取り込む',
-    h('div', {}, help, field('ブックマークのHTMLファイル', file, 'YouTube動画のリンクだけを取り込み、フォルダ名はタグになります。登録済みの動画は上書きしません。')),
+    h('div', {}, help, field('ブックマークのHTMLファイル', file, 'YouTube動画のリンクだけを取り込みます。ブックマークのフォルダは、アプリのフォルダとタグの両方になります。登録済みの動画は上書きせず、フォルダ未設定ならフォルダに入れます。')),
     async () => {
       const f = file.files?.[0];
       if (!f) return true;
       const parsed = parseChromeBookmarks(await f.text());
-      const r = importBookmarks(lib, parsed.videos, Date.now());
+      const r = importBookmarks(lib, parsed.videos, Date.now(), undefined, { fs: folders, newId });
       await persist();
       render();
       toast(`新規 ${r.added} 件、登録済み ${r.merged} 件、ファイル内の重複 ${r.duplicatesInFile} 件。YouTube以外のリンク ${parsed.skipped} 件は除外しました。`);
@@ -1055,11 +1224,12 @@ async function runSync() {
   try {
     const before = activeVideos(lib).length;
     const deps = { getToken: () => getAccessToken(true), onAuthError: forgetToken };
-    let result = await syncLibrary(lib, deps, channels, prefs);
+    let result = await syncLibrary(lib, deps, channels, prefs, folders);
     // 同期中にこの端末で編集された分を失わないよう、最新の状態ともう一度まとめてから保存する
     lib = mergeLibraries(lib, result.library).merged;
     channels = mergeChannels(channels, result.channels);
     prefs = mergePrefs(prefs, result.prefs) ?? prefs;
+    folders = mergeChannels(folders, result.folders);
     await persist();
     // お気に入りチャンネルの新着を確認し、届いたらもう一度ドライブに保存する
     let arrived = 0;
@@ -1070,7 +1240,7 @@ async function runSync() {
     }
     if (arrived > 0) {
       await persist();
-      result = await syncLibrary(lib, deps, channels, prefs);
+      result = await syncLibrary(lib, deps, channels, prefs, folders);
       lib = mergeLibraries(lib, result.library).merged;
       await persist();
       toast(`📥 お気に入りチャンネルの新着が ${arrived} 本届きました。`, 'newuploads');
@@ -1103,7 +1273,7 @@ function logout() {
 
 // ---- バックアップ ----
 function exportBackup() {
-  const blob = new Blob([JSON.stringify({ version: 2, exportedAt: new Date().toISOString(), library: lib, channels }, null, 2)], { type: 'application/json' });
+  const blob = new Blob([JSON.stringify({ version: 2, exportedAt: new Date().toISOString(), library: lib, channels, folders, prefs }, null, 2)], { type: 'application/json' });
   const a = h('a', { href: URL.createObjectURL(blob), download: `youtube-favorites-${new Date().toISOString().slice(0, 10)}.json` });
   a.click();
   URL.revokeObjectURL(a.href);
@@ -1160,6 +1330,7 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
 lib = await loadLibrary();
 channels = await loadChannels();
 prefs = await loadPrefs();
+folders = await loadFolders();
 if (stripTombstones(lib) + requeueTransientErrors() + cleanupAiTags(lib, refineTags, Date.now()) > 0) await persist();
 await ensureConsent();
 render();

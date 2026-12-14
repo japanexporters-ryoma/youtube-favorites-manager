@@ -62,3 +62,32 @@ describe('削除記録', () => {
     expect(lib.aaaaaaaaaaa).toMatchObject({ title: '', deletedAt: 3, updatedAt: 3 });
   });
 });
+
+import { childFolders, folderAndDescendants, folderPath, folderTree, type Folders } from '../src/lib/library';
+
+describe('フォルダ', () => {
+  it('ブックマークのフォルダを入れ子のまま再現し、動画を入れる', () => {
+    const lib: Library = { bbbbbbbbbbb: newVideo('bbbbbbbbbbb', 1) };
+    const fs: Folders = {};
+    let n = 0;
+    importBookmarks(
+      lib,
+      [
+        { videoId: 'aaaaaaaaaaa', url: '', title: 'A', folders: ['ブックマーク バー', '料理', '和食'] },
+        { videoId: 'bbbbbbbbbbb', url: '', title: 'B', folders: ['ブックマーク バー', '料理'] },
+      ],
+      5,
+      undefined,
+      { fs, newId: () => `f${++n}` },
+    );
+    expect(folderTree(fs).map((x) => `${x.depth}:${x.folder.name}`)).toEqual(['0:料理', '1:和食']);
+    expect(folderPath(fs, lib.aaaaaaaaaaa.folderId)).toBe('料理 › 和食');
+    expect(lib.bbbbbbbbbbb.folderId).toBe('f1');
+    expect([...folderAndDescendants(fs, 'f1')].sort()).toEqual(['f1', 'f2']);
+  });
+  it('削除したフォルダの中のフォルダは表示しない', () => {
+    const fs: Folders = { a: { id: 'a', name: 'A', order: 0, updatedAt: 1, deletedAt: 2 }, b: { id: 'b', name: 'B', parentId: 'a', order: 0, updatedAt: 1 } };
+    expect(childFolders(fs, 'a')).toEqual([]);
+    expect(folderTree(fs)).toEqual([]);
+  });
+});

@@ -34,6 +34,78 @@ export interface Video {
   customTitle?: boolean;
   /** ショートか通常の動画か（判定済みの場合） */
   format?: 'short' | 'video';
+  /** 入っているフォルダ（未分類なら無し） */
+  folderId?: string;
+}
+
+/** 動画を入れるフォルダ（Chromeのブックマークのフォルダのようなもの。入れ子にできる） */
+export interface Folder {
+  id: string;
+  name: string;
+  parentId?: string;
+  /** 同じ階層での並び順（小さいほど先） */
+  order: number;
+  updatedAt: number;
+  deletedAt?: number;
+}
+
+export type Folders = Record<string, Folder>;
+
+/** 指定した親の直下にあるフォルダ（並び順） */
+export function childFolders(fs: Folders, parentId?: string): Folder[] {
+  return Object.values(fs)
+    .filter((f) => !f.deletedAt && (f.parentId ?? undefined) === parentId && (!f.parentId || (fs[f.parentId] && !fs[f.parentId].deletedAt)))
+    .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name, 'ja'));
+}
+
+/** フォルダと、その中のすべてのフォルダのID */
+export function folderAndDescendants(fs: Folders, id: string): Set<string> {
+  const out = new Set<string>([id]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const f of Object.values(fs)) if (!f.deletedAt && f.parentId && out.has(f.parentId) && !out.has(f.id)) (out.add(f.id), (grew = true));
+  }
+  return out;
+}
+
+/** 「親 › 子 › 孫」のような表示名 */
+export function folderPath(fs: Folders, id: string | undefined): string {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (let f = id ? fs[id] : undefined; f && !f.deletedAt && !seen.has(f.id); f = f.parentId ? fs[f.parentId] : undefined) {
+    seen.add(f.id);
+    names.unshift(f.name);
+  }
+  return names.join(' › ');
+}
+
+/** 木の順（親の次に子）で全フォルダを並べる。選択肢の表示用 */
+export function folderTree(fs: Folders): { folder: Folder; depth: number }[] {
+  const out: { folder: Folder; depth: number }[] = [];
+  const walk = (parentId: string | undefined, depth: number) => {
+    for (const f of childFolders(fs, parentId)) {
+      out.push({ folder: f, depth });
+      walk(f.id, depth + 1);
+    }
+  };
+  walk(undefined, 0);
+  return out;
+}
+
+/** 同じ名前のフォルダを親の下に探し、無ければ作る。ブックマーク取り込みでフォルダを再現するのに使う */
+export function ensureFolderPath(fs: Folders, path: string[], now: number, newId: () => string): string | undefined {
+  let parentId: string | undefined;
+  for (const name of path) {
+    const found = childFolders(fs, parentId).find((f) => f.name === name);
+    if (found) parentId = found.id;
+    else {
+      const id = newId();
+      fs[id] = { id, name, parentId, order: childFolders(fs, parentId).length, updatedAt: now };
+      parentId = id;
+    }
+  }
+  return parentId;
 }
 
 /** ショート／通常の動画のタグ名 */
@@ -246,6 +318,8 @@ export function importBookmarks(
   entries: BookmarkEntry[],
   now: number,
   ignoredFolders: string[] = DEFAULT_IGNORED_FOLDERS,
+  /** 渡すと、ブックマークのフォルダをアプリのフォルダとして再現する（フォルダ未設定の動画のみ） */
+  folders?: { fs: Folders; newId: () => string },
 ): ImportResult {
   const result: ImportResult = { added: 0, merged: 0, duplicatesInFile: 0 };
   const seenInFile = new Set<string>();
@@ -254,12 +328,15 @@ export function importBookmarks(
     const firstInFile = !seenInFile.has(e.videoId);
     seenInFile.add(e.videoId);
     if (!firstInFile) result.duplicatesInFile++;
-    const folderTags = normalizeTags(e.folders.filter((f) => !ignored.has(f)));
+    const path = e.folders.filter((f) => !ignored.has(f));
+    const folderTags = normalizeTags(path);
+    const folderId = folders && path.length ? ensureFolderPath(folders.fs, path, now, folders.newId) : undefined;
     const existing = lib[e.videoId];
     if (existing && !existing.deletedAt) {
       const tags = normalizeTags([...existing.tags, ...folderTags]);
-      if (tags.length !== existing.tags.length) {
-        lib[e.videoId] = { ...existing, tags, updatedAt: now };
+      const setFolder = folderId && !existing.folderId;
+      if (tags.length !== existing.tags.length || setFolder) {
+        lib[e.videoId] = { ...existing, tags, ...(setFolder ? { folderId } : {}), updatedAt: now };
       }
       if (firstInFile) result.merged++;
     } else {
@@ -267,6 +344,7 @@ export function importBookmarks(
         title: cleanTitle(e.title),
         tags: folderTags,
         addedAt: e.addedAt ?? now,
+        folderId,
       });
       result.added++;
     }

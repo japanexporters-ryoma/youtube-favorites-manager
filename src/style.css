@@ -144,3 +144,7 @@ ol.tag-order .grip { cursor: grab; color: var(--muted); user-select: none; }
 ol.tag-order .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 ol.tag-order small { color: var(--muted); }
 ol.tag-order button { padding: 2px 8px; min-width: 34px; }
+.tags.folders { padding-bottom: 0; }
+.chip.folder.active { background: #f5c451; color: #1a1300; border-color: #f5c451; }
+.folder-label { background: none; border: none; padding: 0; color: #f5c451; font-size: 0.8rem; text-align: left; cursor: pointer; }
+.folder-admin > button { margin-bottom: 8px; }
