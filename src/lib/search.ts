@@ -167,8 +167,11 @@ export function searchVideos(videos: Video[], query: string, tag?: string): Vide
 }
 
 /** タグごとの件数（多い順） */
-export function tagCounts(videos: Video[]): [string, number][] {
+export function tagCounts(videos: Video[], order: string[] = []): [string, number][] {
   const counts = new Map<string, number>();
   for (const v of videos) for (const t of v.tags) counts.set(t, (counts.get(t) ?? 0) + 1);
-  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ja'));
+  // 自分で決めた並び順のタグを先に、まだ並べていないタグは本数の多い順で後ろに
+  const rank = new Map(order.map((t, i) => [t, i]));
+  const r = (t: string) => rank.get(t) ?? Infinity;
+  return [...counts.entries()].sort((a, b) => r(a[0]) - r(b[0]) || b[1] - a[1] || a[0].localeCompare(b[0], 'ja'));
 }

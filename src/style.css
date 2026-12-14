@@ -137,3 +137,10 @@ ul.channels a { color: inherit; }
 .foot a { color: inherit; }
 .dlg.consent { max-width: 520px; padding: 20px; }
 .dlg.consent a { color: #8ab4f8; }
+.chip.reorder { border-style: dashed; color: var(--muted); }
+ol.tag-order { list-style: none; padding: 0; margin: 8px 0 0; max-height: 55vh; overflow: auto; display: grid; gap: 4px; }
+ol.tag-order li { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border: 1px solid var(--border, #2a2f3a); border-radius: 8px; background: var(--card, #161a20); }
+ol.tag-order .grip { cursor: grab; color: var(--muted); user-select: none; }
+ol.tag-order .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+ol.tag-order small { color: var(--muted); }
+ol.tag-order button { padding: 2px 8px; min-width: 34px; }

@@ -67,3 +67,14 @@ describe('search（関連度・ヒット箇所・並び替え）', () => {
     expect(makeSnippet('メモ', 'これはＡＢＣの話', 'abc')).toEqual({ label: 'メモ', before: 'これは', match: 'ＡＢＣ', after: 'の話' });
   });
 });
+
+import { tagCounts as tc } from '../src/lib/search';
+import { newVideo as nv } from '../src/lib/library';
+
+describe('タグの並び順', () => {
+  it('自分で決めた順を先に、残りは本数順', () => {
+    const vids = [nv('aaaaaaaaaaa', 1, { tags: ['A', 'B', 'C'] }), nv('bbbbbbbbbbb', 1, { tags: ['B', 'C'] }), nv('ccccccccccc', 1, { tags: ['C', 'D'] })];
+    expect(tc(vids).map(([t]) => t)).toEqual(['C', 'B', 'A', 'D']);
+    expect(tc(vids, ['D', 'A', 'なし']).map(([t]) => t)).toEqual(['D', 'A', 'C', 'B']);
+  });
+});

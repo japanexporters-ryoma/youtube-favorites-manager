@@ -61,6 +61,14 @@ export interface Channel {
 
 export type Channels = Record<string, Channel>;
 
+/** 端末をまたいで揃える設定（タグの並び順など） */
+export interface Prefs {
+  tagOrder: string[];
+  updatedAt: number;
+}
+
+export const emptyPrefs = (): Prefs => ({ tagOrder: [], updatedAt: 0 });
+
 export function activeChannels(chs: Channels): Channel[] {
   return Object.values(chs)
     .filter((c) => !c.deletedAt)

@@ -1,21 +1,22 @@
 import './style.css';
 import { parseChromeBookmarks } from './lib/bookmarks';
-import { loadChannels, loadLibrary, saveChannels, saveLibrary } from './lib/db';
+import { loadChannels, loadLibrary, loadPrefs, saveChannels, saveLibrary, savePrefs } from './lib/db';
 import { checkMany, checkVideo } from './lib/linkcheck';
-import { activeChannels, activeVideos, importBookmarks, importUploads, inboxVideos, newVideo, parseTagInput, pendingAiVideos, allTags, cleanupAiTags, stripTombstones, withAiSummary, tombstone, withFormat, type Channel, type Channels, type Library, type Video } from './lib/library';
+import { activeChannels, activeVideos, importBookmarks, importUploads, inboxVideos, newVideo, parseTagInput, pendingAiVideos, allTags, cleanupAiTags, stripTombstones, withAiSummary, tombstone, withFormat, type Channel, type Channels, type Library, type Prefs, type Video, emptyPrefs } from './lib/library';
 import { classifyFormats, fetchVideoInfo, listUploads, parseChannelInput, REFRESH_AFTER_MS, resolveChannel, YOUTUBE_API_KEY, type VideoInfo } from './lib/ytdata';
 import { formatResetTime, nextQuotaReset } from './lib/quota';
 import { search, tagCounts, type AiFilter, type SearchHit, type SortOrder, type Snippet } from './lib/search';
 import { extractVideoId, thumbnailUrl } from './lib/youtube';
 import { forgetToken, getAccessToken, isConfigured, rememberedEmail, signOut } from './lib/auth';
 import { syncLibrary } from './lib/sync';
-import { mergeChannels, mergeLibraries } from './lib/merge';
+import { mergeChannels, mergeLibraries, mergePrefs } from './lib/merge';
 import { formatTime, GeminiError, refineTags, getApiKey, getModel, listModels, pickModel, setApiKey, setModel, summarizeVideo, type AiSummary } from './lib/gemini';
 import { runQueue } from './lib/aiqueue';
 
 // ---- 状態 ----
 let lib: Library = {};
 let channels: Channels = {};
+let prefs: Prefs = emptyPrefs();
 let viewInbox = false;
 let channelBusy = false;
 let query = '';
@@ -47,6 +48,7 @@ const app = document.querySelector<HTMLDivElement>('#app')!;
 async function persist() {
   await saveLibrary(lib);
   await saveChannels(channels);
+  await savePrefs(prefs);
 }
 
 const toasts = h('div', { class: 'toasts', 'aria-live': 'polite' });
@@ -102,7 +104,7 @@ function render() {
     ),
   );
 
-  const tags = tagCounts(all);
+  const tags = tagCounts(all, prefs.tagOrder);
   const tagBar = h(
     'nav',
     { class: 'tags', 'aria-label': 'タグ' },
@@ -124,6 +126,7 @@ function render() {
         activeTag = activeTag === t ? undefined : t;
       }),
     ),
+    tags.length > 1 && h('button', { class: 'chip reorder', onclick: () => openTagOrderDialog(tags), title: 'タグの並び順を変えます' }, '⇅ 並び替え'),
   );
 
   const list = h('main', { id: 'list' });
@@ -600,6 +603,72 @@ function openSettingsDialog() {
   );
 }
 
+// ---- タグの並び替え ----
+function openTagOrderDialog(current: [string, number][]) {
+  let order = current.map(([t]) => t);
+  const counts = new Map(current);
+  const list = h('ol', { class: 'tag-order' });
+  let dragFrom = -1;
+  const move = (from: number, to: number) => {
+    if (to < 0 || to >= order.length || from === to) return;
+    const [t] = order.splice(from, 1);
+    order.splice(to, 0, t);
+    draw();
+    (list.children[to] as HTMLElement | undefined)?.scrollIntoView({ block: 'nearest' });
+  };
+  const draw = () =>
+    list.replaceChildren(
+      ...order.map((t, i) => {
+        const li = h(
+          'li',
+          {
+            draggable: 'true',
+            ondragstart: () => (dragFrom = i),
+            ondragover: (e) => e.preventDefault(),
+            ondrop: (e) => {
+              e.preventDefault();
+              move(dragFrom, i);
+            },
+          },
+          h('span', { class: 'grip', 'aria-hidden': 'true' }, '⋮⋮'),
+          h('span', { class: 'name' }, `${t}`, h('small', {}, ` (${counts.get(t) ?? 0})`)),
+          h('button', { type: 'button', title: '一番上へ', onclick: () => move(i, 0), disabled: i === 0 }, '⤒'),
+          h('button', { type: 'button', title: '上へ', onclick: () => move(i, i - 1), disabled: i === 0 }, '▲'),
+          h('button', { type: 'button', title: '下へ', onclick: () => move(i, i + 1), disabled: i === order.length - 1 }, '▼'),
+        );
+        return li;
+      }),
+    );
+  draw();
+  dialog(
+    'タグの並び替え',
+    h(
+      'div',
+      {},
+      h('p', { class: 'note' }, 'PCはドラッグ、スマホは ⤒ ▲ ▼ で並べ替えます。新しく増えたタグは、本数の多い順で後ろに並びます。並び順は同期でほかの端末にも反映されます。'),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'linklike',
+          onclick: () => {
+            order = [...current].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ja')).map(([t]) => t);
+            draw();
+          },
+        },
+        '本数の多い順に戻す',
+      ),
+      list,
+    ),
+    async () => {
+      prefs = { ...prefs, tagOrder: order, updatedAt: Date.now() };
+      await persist();
+      render();
+      toast('タグの並び順を保存しました。');
+    },
+  );
+}
+
 // ---- ダイアログ ----
 function dialog(title: string, body: Node, onSubmit: (form: HTMLFormElement) => Promise<boolean | void>, submitLabel = '保存') {
   const dlg = h('dialog', { class: 'dlg' });
@@ -986,10 +1055,11 @@ async function runSync() {
   try {
     const before = activeVideos(lib).length;
     const deps = { getToken: () => getAccessToken(true), onAuthError: forgetToken };
-    let result = await syncLibrary(lib, deps, channels);
+    let result = await syncLibrary(lib, deps, channels, prefs);
     // 同期中にこの端末で編集された分を失わないよう、最新の状態ともう一度まとめてから保存する
     lib = mergeLibraries(lib, result.library).merged;
     channels = mergeChannels(channels, result.channels);
+    prefs = mergePrefs(prefs, result.prefs) ?? prefs;
     await persist();
     // お気に入りチャンネルの新着を確認し、届いたらもう一度ドライブに保存する
     let arrived = 0;
@@ -1000,7 +1070,7 @@ async function runSync() {
     }
     if (arrived > 0) {
       await persist();
-      result = await syncLibrary(lib, deps, channels);
+      result = await syncLibrary(lib, deps, channels, prefs);
       lib = mergeLibraries(lib, result.library).merged;
       await persist();
       toast(`📥 お気に入りチャンネルの新着が ${arrived} 本届きました。`, 'newuploads');
@@ -1089,6 +1159,7 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
 }
 lib = await loadLibrary();
 channels = await loadChannels();
+prefs = await loadPrefs();
 if (stripTombstones(lib) + requeueTransientErrors() + cleanupAiTags(lib, refineTags, Date.now()) > 0) await persist();
 await ensureConsent();
 render();
