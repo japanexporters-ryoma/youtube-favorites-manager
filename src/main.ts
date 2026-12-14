@@ -2,8 +2,8 @@ import './style.css';
 import { parseChromeBookmarks } from './lib/bookmarks';
 import { loadChannels, loadLibrary, saveChannels, saveLibrary } from './lib/db';
 import { checkMany, checkVideo } from './lib/linkcheck';
-import { activeChannels, activeVideos, importBookmarks, importUploads, inboxVideos, newVideo, parseTagInput, pendingAiVideos, allTags, cleanupAiTags, stripTombstones, withAiSummary, tombstone, type Channel, type Channels, type Library, type Video } from './lib/library';
-import { fetchVideoInfo, listUploads, parseChannelInput, REFRESH_AFTER_MS, resolveChannel, YOUTUBE_API_KEY, type VideoInfo } from './lib/ytdata';
+import { activeChannels, activeVideos, importBookmarks, importUploads, inboxVideos, newVideo, parseTagInput, pendingAiVideos, allTags, cleanupAiTags, stripTombstones, withAiSummary, tombstone, withFormat, type Channel, type Channels, type Library, type Video } from './lib/library';
+import { classifyFormats, fetchVideoInfo, listUploads, parseChannelInput, REFRESH_AFTER_MS, resolveChannel, YOUTUBE_API_KEY, type VideoInfo } from './lib/ytdata';
 import { formatResetTime, nextQuotaReset } from './lib/quota';
 import { search, tagCounts, type AiFilter, type SearchHit, type SortOrder, type Snippet } from './lib/search';
 import { extractVideoId, thumbnailUrl } from './lib/youtube';
@@ -704,6 +704,7 @@ function openAddDialog() {
       await persist();
       render();
       toast(r.status === 'dead' ? '追加しましたが、この動画は見られない可能性があります。' : '追加しました。');
+      void classifyPending();
       // APIキーが登録済みなら、追加した動画をそのまま要約する（設定で止められる）
       if (r.status !== 'dead' && getApiKey() && autoSummarize()) {
         // まとめて要約している最中なら、その続きで要約される
@@ -739,6 +740,7 @@ async function importChannel(ref: Parameters<typeof resolveChannel>[0]) {
       'channel',
     );
     maybeAutoSummarize();
+    void classifyPending();
   } catch (e) {
     toast(e instanceof Error ? e.message : String(e), 'channel');
   } finally {
@@ -796,7 +798,7 @@ function openImportDialog() {
       await persist();
       render();
       toast(`新規 ${r.added} 件、登録済み ${r.merged} 件、ファイル内の重複 ${r.duplicatesInFile} 件。YouTube以外のリンク ${parsed.skipped} 件は除外しました。`);
-      if (r.added > 0) void runLinkCheck({ onlyUnchecked: true });
+      if (r.added > 0) void runLinkCheck({ onlyUnchecked: true }).then(classifyPending);
     },
     '取り込む',
   );
@@ -858,6 +860,38 @@ async function refreshStale() {
     if (deadNow > deadBefore) toast(`動画情報を更新しました。新たに見られなくなった動画が ${deadNow - deadBefore} 件あります。`, 'refresh');
   } catch {
     // 次に開いたときにもう一度試す
+  }
+}
+
+let classifying = false;
+
+/** まだ判定していない動画に「Short」か「動画」のタグを付ける（YouTube Data APIを使い、Geminiの枠は使わない） */
+async function classifyPending() {
+  if (!YOUTUBE_API_KEY || classifying) return;
+  const targets = Object.values(lib).filter((v) => !v.deletedAt && !v.format && v.status !== 'dead');
+  if (targets.length === 0) return;
+  classifying = true;
+  const big = targets.length > 20;
+  if (big) toast(`ショートと通常の動画を見分けています… ${targets.length} 本`, 'format');
+  try {
+    const result = await classifyFormats(
+      targets.map((v) => ({ id: v.id, channelId: v.channelId, publishedAt: v.publishedAt })),
+      { onProgress: (done, total) => big && toast(`ショートと通常の動画を見分けています… ${done} / ${total}`, 'format') },
+    );
+    const now = Date.now();
+    let shorts = 0;
+    for (const [id, format] of result) {
+      if (!lib[id] || lib[id].deletedAt) continue;
+      lib[id] = withFormat(lib[id], format, now);
+      if (format === 'short') shorts++;
+    }
+    await persist();
+    render();
+    if (big) toast(`見分けました：ショート ${shorts} 本、通常の動画 ${result.size - shorts} 本。`, 'format');
+  } catch (e) {
+    if (big) toast(`ショートの判定に失敗しました：${e instanceof Error ? e.message : String(e)}`, 'format');
+  } finally {
+    classifying = false;
   }
 }
 
@@ -988,7 +1022,7 @@ async function runSync() {
     render();
   }
   maybeAutoSummarize();
-  void refreshStale();
+  void refreshStale().then(classifyPending);
 }
 
 function logout() {
@@ -1059,7 +1093,7 @@ if (stripTombstones(lib) + requeueTransientErrors() + cleanupAiTags(lib, refineT
 await ensureConsent();
 render();
 maybeAutoSummarize();
-void refreshStale();
+void refreshStale().then(classifyPending);
 // スマホでアプリに戻ってきたとき（再開時刻を過ぎていれば）続きを始める
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') maybeAutoSummarize();

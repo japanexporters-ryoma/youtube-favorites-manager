@@ -135,11 +135,12 @@ export interface VideoInfo {
   available: boolean;
   title?: string;
   channelTitle?: string;
+  channelId?: string;
   publishedAt?: number;
 }
 
 interface VideosResponse {
-  items?: { id: string; snippet?: { title: string; channelTitle: string; publishedAt: string }; status?: { privacyStatus?: string; uploadStatus?: string } }[];
+  items?: { id: string; snippet?: { title: string; channelTitle: string; channelId?: string; publishedAt: string }; status?: { privacyStatus?: string; uploadStatus?: string } }[];
 }
 
 /**
@@ -164,6 +165,7 @@ export async function fetchVideoInfo(ids: string[], key = YOUTUBE_API_KEY, fetch
         available: !bad,
         title: it.snippet.title,
         channelTitle: it.snippet.channelTitle,
+        channelId: it.snippet.channelId,
         publishedAt: Date.parse(it.snippet.publishedAt) || undefined,
       });
     }
@@ -173,3 +175,68 @@ export async function fetchVideoInfo(ids: string[], key = YOUTUBE_API_KEY, fetch
 
 /** 30日の期限より余裕を持って、25日を過ぎた情報は取得し直す */
 export const REFRESH_AFTER_MS = 25 * 24 * 3600 * 1000;
+
+export type VideoFormat = 'short' | 'video';
+
+export interface FormatTarget {
+  id: string;
+  channelId?: string;
+  publishedAt?: number;
+}
+
+/**
+ * ショートかどうかを判定する。YouTubeはチャンネルごとに「ショートだけの再生リスト」（ID: UUSH + チャンネルIDの3文字目以降）を
+ * 持っているので、そこに含まれていればショート、含まれていなければ通常の動画とする。
+ * （この再生リストは公式ドキュメントには載っていない仕組みのため、YouTube側の変更で使えなくなる可能性がある）
+ * 情報が取れなかった動画（削除済みなど）は結果に含めない。
+ */
+export async function classifyFormats(
+  targets: FormatTarget[],
+  o: { key?: string; fetcher?: typeof fetch; onProgress?: (done: number, total: number) => void } = {},
+): Promise<Map<string, VideoFormat>> {
+  const key = o.key ?? YOUTUBE_API_KEY;
+  const fetcher = o.fetcher ?? fetch;
+  const result = new Map<string, VideoFormat>();
+  // チャンネルIDや公開日が分からない動画は、まとめて問い合わせる
+  const known: Required<FormatTarget>[] = [];
+  const missing = targets.filter((t) => !t.channelId || !t.publishedAt);
+  for (const t of targets) if (t.channelId && t.publishedAt) known.push(t as Required<FormatTarget>);
+  if (missing.length) {
+    for (const info of await fetchVideoInfo(missing.map((t) => t.id), key, fetcher)) {
+      if (info.channelId && info.publishedAt) known.push({ id: info.id, channelId: info.channelId, publishedAt: info.publishedAt });
+    }
+  }
+  const byChannel = new Map<string, Required<FormatTarget>[]>();
+  for (const t of known) byChannel.set(t.channelId, [...(byChannel.get(t.channelId) ?? []), t]);
+  let done = 0;
+  for (const [channelId, vids] of byChannel) {
+    const wanted = new Set(vids.map((v) => v.id));
+    const oldest = Math.min(...vids.map((v) => v.publishedAt));
+    const shorts = new Set<string>();
+    let pageToken: string | undefined;
+    try {
+      for (let page = 0; page < 200; page++) {
+        const params: Record<string, string> = { part: 'contentDetails', playlistId: `UUSH${channelId.slice(2)}`, maxResults: '50' };
+        if (pageToken) params.pageToken = pageToken;
+        const r = await get<PlaylistItemsResponse>('playlistItems', params, key, fetcher);
+        let reachedOlder = false;
+        for (const it of r.items ?? []) {
+          const vid = it.contentDetails.videoId;
+          if (wanted.has(vid)) shorts.add(vid);
+          const at = Date.parse(it.contentDetails.videoPublishedAt ?? '');
+          if (at && at < oldest) reachedOlder = true;
+        }
+        pageToken = r.nextPageToken;
+        // 新しい順に並んでいるので、目的の動画より古いところまで来たら打ち切る
+        if (!pageToken || reachedOlder || shorts.size === wanted.size) break;
+      }
+    } catch (e) {
+      // ショートが1本もないチャンネルには、この再生リストが存在しない（404）
+      if (!(e instanceof YouTubeApiError && e.kind === 'notfound')) throw e;
+    }
+    for (const v of vids) result.set(v.id, shorts.has(v.id) ? 'short' : 'video');
+    done += vids.length;
+    o.onProgress?.(done, known.length);
+  }
+  return result;
+}

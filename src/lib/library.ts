@@ -32,6 +32,18 @@ export interface Video {
   channelId?: string;
   /** タイトルを自分で書き換えた（YouTubeの情報で上書きしない） */
   customTitle?: boolean;
+  /** ショートか通常の動画か（判定済みの場合） */
+  format?: 'short' | 'video';
+}
+
+/** ショート／通常の動画のタグ名 */
+export const FORMAT_TAGS = { short: 'Short', video: '動画' } as const;
+
+/** 判定結果を保存し、「Short」か「動画」のタグを付ける */
+export function withFormat(v: Video, format: 'short' | 'video', now: number): Video {
+  const other = FORMAT_TAGS[format === 'short' ? 'video' : 'short'];
+  const tags = normalizeTags([...v.tags.filter((t) => t !== other), FORMAT_TAGS[format]]);
+  return { ...v, format, tags, updatedAt: now };
 }
 
 export type Library = Record<string, Video>;
@@ -119,7 +131,9 @@ export function allTags(lib: Library): string[] {
   const channelNames = new Set(Object.values(lib).map((v) => v.channel.toLowerCase()).filter(Boolean));
   const count = new Map<string, number>();
   for (const v of Object.values(lib))
-    if (!v.deletedAt && !v.inbox) for (const t of v.tags) if (!channelNames.has(t.toLowerCase())) count.set(t, (count.get(t) ?? 0) + 1);
+    if (!v.deletedAt && !v.inbox)
+      for (const t of v.tags)
+        if (!channelNames.has(t.toLowerCase()) && t !== FORMAT_TAGS.short && t !== FORMAT_TAGS.video) count.set(t, (count.get(t) ?? 0) + 1);
   return [...count.entries()].sort((a, b) => b[1] - a[1]).map(([t]) => t);
 }
 

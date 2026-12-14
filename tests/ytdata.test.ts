@@ -113,3 +113,38 @@ describe('fetchVideoInfo', () => {
     expect(r[2].available).toBe(false);
   });
 });
+
+import { classifyFormats } from '../src/lib/ytdata';
+import { withFormat } from '../src/lib/library';
+
+describe('classifyFormats', () => {
+  it('チャンネルのショート一覧に入っていればショート、なければ通常の動画', async () => {
+    const calls: string[] = [];
+    const fetcher = vi.fn(async (url: string) => {
+      const u = new URL(url);
+      calls.push(`${u.pathname.split('/').pop()} ${u.searchParams.get('playlistId') ?? u.searchParams.get('id')}`);
+      if (u.pathname.endsWith('/videos'))
+        return json({ items: [{ id: 'x0000000001', snippet: { title: 't', channelTitle: 'c', channelId: 'UCbbb', publishedAt: '2026-05-01T00:00:00Z' }, status: { privacyStatus: 'public' } }] });
+      if (u.searchParams.get('playlistId') === 'UUSHaaa')
+        return json({ items: [{ contentDetails: { videoId: 's0000000001', videoPublishedAt: '2026-06-01T00:00:00Z' } }, { contentDetails: { videoId: 'old', videoPublishedAt: '2020-01-01T00:00:00Z' } }], nextPageToken: 'more' });
+      return json({ error: { errors: [{ reason: 'playlistNotFound' }] } }, 404);
+    });
+    const r = await classifyFormats(
+      [
+        { id: 's0000000001', channelId: 'UCaaa', publishedAt: Date.parse('2026-06-01T00:00:00Z') },
+        { id: 'v0000000001', channelId: 'UCaaa', publishedAt: Date.parse('2026-03-01T00:00:00Z') },
+        { id: 'x0000000001' },
+      ],
+      { key: 'k', fetcher: fetcher as unknown as typeof fetch },
+    );
+    expect(Object.fromEntries(r)).toEqual({ s0000000001: 'short', v0000000001: 'video', x0000000001: 'video' });
+    // 古い動画まで来たので2ページ目は読まない
+    expect(calls.filter((c) => c.includes('UUSHaaa'))).toHaveLength(1);
+  });
+
+  it('タグは「Short」か「動画」のどちらか一方', () => {
+    const v = withFormat(newVideo('aaaaaaaaaaa', 1, { tags: ['料理', '動画'] }), 'short', 5);
+    expect(v.tags).toEqual(['料理', 'Short']);
+    expect(v.format).toBe('short');
+  });
+});
