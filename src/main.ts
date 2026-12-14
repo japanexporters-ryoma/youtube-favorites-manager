@@ -126,14 +126,21 @@ function render() {
     }),
     dead > 0 && chip(`⚠ リンク切れ (${dead})`, onlyDead, () => (onlyDead = !onlyDead), 'dead'),
     ...tags.map(([t, n]) =>
-      chip(`${t} (${n})`, activeTag === t, () => {
-        viewInbox = false;
-        activeTag = activeTag === t ? undefined : t;
-      }),
+      chip(
+        `${t} (${n})`,
+        activeTag === t,
+        () => {
+          viewInbox = false;
+          activeTag = activeTag === t ? undefined : t;
+        },
+        '',
+        t,
+      ),
     ),
     tags.length > 1 && h('button', { class: 'chip reorder', onclick: () => openTagOrderDialog(tags), title: 'タグの並び順を変えます' }, '⇅ 並び替え'),
   );
 
+  enableTagDrag(tagBar);
   const list = h('main', { id: 'list' });
   // 入力中に画面が更新されても、検索欄のカーソル位置と、開いている要約を保つ
   const prev = document.activeElement;
@@ -207,13 +214,15 @@ function snippetView(s: Snippet) {
   return h('p', { class: 'snippet' }, h('span', { class: 'snippet-label' }, s.label), ' ', s.before, h('mark', {}, s.match), s.after);
 }
 
-function chip(label: string, active: boolean, onClick: () => void, extra = '') {
+function chip(label: string, active: boolean, onClick: () => void, extra = '', tag?: string) {
   return h(
     'button',
     {
       class: `chip ${active ? 'active' : ''} ${extra}`,
       'aria-pressed': String(active),
+      'data-tag': tag,
       onclick: () => {
+        if (Date.now() < suppressClickUntil) return; // ドラッグの直後は押したことにしない
         onClick();
         render();
       },
@@ -759,6 +768,120 @@ function openFolderDialog() {
   };
   draw();
   dialog('フォルダの管理', box, async () => {}, '閉じる');
+}
+
+// ---- タグのドラッグ＆ドロップ ----
+let suppressClickUntil = 0;
+
+/**
+ * タグ欄のタグを直接ドラッグして並べ替える。
+ * PC: マウスで押したまま動かす。スマホ: 長押し（約0.4秒、軽く振動）してから指を動かす。普通に横へなぞればスクロール。
+ */
+function enableTagDrag(bar: HTMLElement) {
+  let dragging: HTMLElement | null = null;
+  let startX = 0;
+  let startY = 0;
+  let pressTimer: ReturnType<typeof setTimeout> | undefined;
+  let scrollTimer: ReturnType<typeof setInterval> | undefined;
+  let lastX = 0;
+  const tagChips = () => [...bar.querySelectorAll<HTMLElement>('[data-tag]')];
+
+  const begin = (el: HTMLElement) => {
+    dragging = el;
+    el.classList.add('dragging');
+    bar.classList.add('drag-mode');
+    navigator.vibrate?.(15);
+    // 端に近づいたら自動で横スクロール
+    scrollTimer = setInterval(() => {
+      const r = bar.getBoundingClientRect();
+      if (lastX < r.left + 40) bar.scrollLeft -= 12;
+      else if (lastX > r.right - 40) bar.scrollLeft += 12;
+      else return;
+      moveTo(lastX);
+    }, 16);
+  };
+  const moveTo = (x: number) => {
+    lastX = x;
+    if (!dragging) return;
+    const others = tagChips().filter((c) => c !== dragging);
+    const before = others.find((c) => {
+      const r = c.getBoundingClientRect();
+      return x < r.left + r.width / 2;
+    });
+    if (before) {
+      if (dragging.nextElementSibling !== before) bar.insertBefore(dragging, before);
+    } else {
+      const last = others[others.length - 1];
+      if (last && last.nextElementSibling !== dragging) last.after(dragging);
+    }
+  };
+  const finish = async () => {
+    clearTimeout(pressTimer);
+    clearInterval(scrollTimer);
+    if (!dragging) return;
+    dragging.classList.remove('dragging');
+    bar.classList.remove('drag-mode');
+    dragging = null;
+    suppressClickUntil = Date.now() + 400;
+    const order = tagChips().map((c) => c.dataset.tag!);
+    // 絞り込み中で見えていないタグの順番も保つ
+    const rest = prefs.tagOrder.filter((t) => !order.includes(t));
+    prefs = { ...prefs, tagOrder: [...order, ...rest], updatedAt: Date.now() };
+    await persist();
+    render();
+  };
+
+  // マウス
+  bar.addEventListener('mousedown', (e) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>('[data-tag]');
+    if (!el || e.button !== 0) return;
+    startX = e.clientX;
+    startY = e.clientY;
+    const onMove = (m: MouseEvent) => {
+      if (!dragging && Math.hypot(m.clientX - startX, m.clientY - startY) > 6) begin(el);
+      if (dragging) {
+        m.preventDefault();
+        moveTo(m.clientX);
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      void finish();
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  });
+
+  // タッチ（長押しで開始）
+  bar.addEventListener(
+    'touchstart',
+    (e) => {
+      const el = (e.target as HTMLElement).closest<HTMLElement>('[data-tag]');
+      if (!el || e.touches.length !== 1) return;
+      startX = lastX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      pressTimer = setTimeout(() => begin(el), 400);
+    },
+    { passive: true },
+  );
+  bar.addEventListener(
+    'touchmove',
+    (e) => {
+      const t = e.touches[0];
+      if (dragging) {
+        e.preventDefault(); // ドラッグ中は画面をスクロールさせない
+        moveTo(t.clientX);
+      } else if (Math.hypot(t.clientX - startX, t.clientY - startY) > 8) clearTimeout(pressTimer);
+    },
+    { passive: false },
+  );
+  bar.addEventListener('touchend', () => void finish());
+  bar.addEventListener('touchcancel', () => void finish());
+  // 長押しで出る文字選択やメニューを出さない
+  bar.addEventListener('contextmenu', (e) => {
+    if ((e.target as HTMLElement).closest('[data-tag]')) e.preventDefault();
+  });
 }
 
 // ---- タグの並び替え ----

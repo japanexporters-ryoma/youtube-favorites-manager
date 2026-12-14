@@ -148,3 +148,6 @@ ol.tag-order button { padding: 2px 8px; min-width: 34px; }
 .chip.folder.active { background: #f5c451; color: #1a1300; border-color: #f5c451; }
 .folder-label { background: none; border: none; padding: 0; color: #f5c451; font-size: 0.8rem; text-align: left; cursor: pointer; }
 .folder-admin > button { margin-bottom: 8px; }
+.tags [data-tag] { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.tags.drag-mode [data-tag] { cursor: grabbing; }
+.chip.dragging { opacity: 0.85; transform: scale(1.08); box-shadow: 0 4px 14px rgba(0,0,0,.5); outline: 2px solid #8ab4f8; z-index: 1; }
