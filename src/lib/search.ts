@@ -1,7 +1,8 @@
-// 検索：タイトル・タグ・メモ・チャンネル名・AI要約（要約/要点/キーワード/見どころ）をまとめて探し、関連度順に並べる
+// 検索：タイトル・タグ・メモ・チェック・チャンネル名・AI要約（要約/要点/キーワード/見どころ）をまとめて探し、関連度順に並べる
 
 import type { Video } from './library';
 import { formatTime } from './gemini';
+import { activeCheckpoints } from './checkpoints';
 
 /** 全角/半角・大文字/小文字・カタカナ/ひらがなの違いを吸収する */
 export function normalizeText(text: string): string {
@@ -26,6 +27,7 @@ function fieldsOf(v: Video): Field[] {
     { label: 'メモ', text: v.memo, weight: 6, snippet: true },
     { label: 'チャンネル', text: v.channel, weight: 4, snippet: false },
   ];
+  f.push(...activeCheckpoints(v).map((c) => ({ label: `チェック ${formatTime(c.t)}`, text: c.memo, weight: 6, snippet: true })));
   const ai = v.ai;
   if (ai) {
     f.push(

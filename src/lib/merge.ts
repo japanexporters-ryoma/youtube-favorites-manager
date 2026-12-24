@@ -1,6 +1,7 @@
 // 2つのライブラリ（この端末とGoogleドライブ）を1つにまとめる
 
 import type { Library, Prefs, Video } from './library';
+import { mergeCheckpoints } from './checkpoints';
 
 export interface MergeStats {
   /** ドライブ側から新しく来た／更新された動画の数 */
@@ -12,6 +13,7 @@ export interface MergeStats {
 /**
  * 動画ごとに「最後に編集された方（updatedAt が新しい方）」を採用する。
  * 削除も「deletedAt 付きの編集」として扱うので、どちらかで消した動画は両方で消える。
+ * チェックポイントは、別々の端末で押した分がどちらも残るように1つずつまとめる。
  * リンク確認の結果だけは編集とは別に、確認日時が新しい方を採用する。
  */
 export function mergeLibraries(local: Library, remote: Library): { merged: Library; stats: MergeStats } {
@@ -42,9 +44,15 @@ export function mergeLibraries(local: Library, remote: Library): { merged: Libra
       loser = r;
       if (l.updatedAt > r.updatedAt) stats.fromLocal++;
     }
-    merged[id] = withNewerCheck(winner, loser);
+    merged[id] = withAllCheckpoints(withNewerCheck(winner, loser), loser);
   }
   return { merged, stats };
+}
+
+function withAllCheckpoints(winner: Video, other: Video): Video {
+  if (winner.deletedAt) return winner;
+  const checkpoints = mergeCheckpoints(winner.checkpoints, other.checkpoints);
+  return checkpoints === winner.checkpoints ? winner : { ...winner, checkpoints };
 }
 
 function withNewerCheck(winner: Video, other: Video): Video {

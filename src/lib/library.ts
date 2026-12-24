@@ -3,6 +3,7 @@
 import type { BookmarkEntry } from './bookmarks';
 import { watchUrl } from './youtube';
 import type { AiSummary } from './gemini';
+import type { Checkpoint } from './checkpoints';
 
 export type LinkStatus = 'unchecked' | 'ok' | 'dead' | 'unknown';
 
@@ -36,6 +37,8 @@ export interface Video {
   format?: 'short' | 'video';
   /** 入っているフォルダ（未分類なら無し） */
   folderId?: string;
+  /** 見ながら「チェック」した時刻とメモ */
+  checkpoints?: Checkpoint[];
 }
 
 /** 動画を入れるフォルダ（Chromeのブックマークのフォルダのようなもの。入れ子にできる） */

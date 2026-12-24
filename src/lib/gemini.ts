@@ -2,6 +2,7 @@
 // APIキーは利用者それぞれが自分で取得し、自分の端末にだけ保存する（他の人とは共有しない）。
 
 import { watchUrl } from './youtube';
+import { clipRange, type Checkpoint } from './checkpoints';
 
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 
@@ -155,18 +156,65 @@ export async function summarizeVideo(
       headers: { 'x-goog-api-key': apiKey, 'Content-Type': 'application/json' },
       body: JSON.stringify(buildRequest(videoId, light, existingTags)),
     });
+  return parseResponse(await sendWithFallback(send), model);
+}
+
+/** モデルによっては「低解像度」「間引き」の指定を受け付けないので、その場合は指定なしで送り直す */
+async function sendWithFallback(send: (light: boolean) => Promise<Response>): Promise<string> {
   let res = await send(true);
   let text = await res.text();
-  // モデルによっては「低解像度」「間引き」の指定を受け付けないので、その場合は指定なしで送り直す
   if (res.status === 400 && /(video_metadata|videoMetadata|fps|media_?resolution|mediaResolution|Unknown name|Invalid JSON payload)/i.test(text)) {
     res = await send(false);
     text = await res.text();
   }
   if (!res.ok) throw toError(res.status, text);
-  return parseResponse(text, model);
+  return text;
 }
 
-export function parseResponse(body: string, model: string, now = Date.now()): AiSummary {
+// ---- チェックポイントのメモ ----
+
+/** チェックした場面の前後だけを切り出して、何の話をしていたかを聞く */
+export function buildMomentRequest(videoId: string, title: string, c: Pick<Checkpoint, 't' | 'duration'>, light = true) {
+  const { start, end } = clipRange(c);
+  return {
+    contents: [
+      {
+        parts: [
+          {
+            file_data: { file_uri: watchUrl(videoId) },
+            video_metadata: { start_offset: `${start}s`, end_offset: `${end}s`, ...(light ? { fps: 0.2 } : {}) },
+          },
+          {
+            text: `これは YouTube 動画「${title}」の ${formatTime(start)} から ${formatTime(end)} までの部分です。
+視聴者が ${formatTime(c.t)} の時点で「重要なポイントだ」と感じて印を付けました。
+その時点でどんな話をしていたかを、あとで見返して思い出せるように、日本語で1〜2文（100文字程度まで）にまとめてください。
+この部分で実際に話されている・映っている内容だけを書き、推測で補わないでください。前置きや時刻は書かず、メモの本文だけを返してください。`,
+          },
+        ],
+      },
+    ],
+    generationConfig: { ...(light ? { mediaResolution: 'MEDIA_RESOLUTION_LOW' } : {}), temperature: 0.2 },
+  };
+}
+
+export async function describeMoment(
+  video: { id: string; title: string },
+  c: Pick<Checkpoint, 't' | 'duration'>,
+  apiKey: string,
+  model: string,
+  fetcher: Fetcher = fetch,
+): Promise<string> {
+  const text = await sendWithFallback((light) =>
+    fetcher(`${API}/models/${model}:generateContent`, {
+      method: 'POST',
+      headers: { 'x-goog-api-key': apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify(buildMomentRequest(video.id, video.title, c, light)),
+    }),
+  );
+  return responseText(text).trim();
+}
+
+function responseText(body: string): string {
   const data = JSON.parse(body) as {
     candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
     promptFeedback?: { blockReason?: string };
@@ -174,7 +222,12 @@ export function parseResponse(body: string, model: string, now = Date.now()): Ai
   if (data.promptFeedback?.blockReason) throw new GeminiError(`この動画は要約できませんでした（${data.promptFeedback.blockReason}）。`, 'video');
   const cand = data.candidates?.[0];
   const raw = cand?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
-  if (!raw) throw new GeminiError(`要約を受け取れませんでした（${cand?.finishReason ?? '空の応答'}）。`, 'video');
+  if (!raw.trim()) throw new GeminiError(`要約を受け取れませんでした（${cand?.finishReason ?? '空の応答'}）。`, 'video');
+  return raw;
+}
+
+export function parseResponse(body: string, model: string, now = Date.now()): AiSummary {
+  const raw = responseText(body);
   let parsed: Partial<AiSummary>;
   try {
     parsed = JSON.parse(raw) as Partial<AiSummary>;

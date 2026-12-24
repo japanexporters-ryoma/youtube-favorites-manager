@@ -10,8 +10,10 @@ import { extractVideoId, thumbnailUrl } from './lib/youtube';
 import { forgetToken, getAccessToken, isConfigured, rememberedEmail, signOut } from './lib/auth';
 import { syncLibrary } from './lib/sync';
 import { mergeChannels, mergeLibraries, mergePrefs } from './lib/merge';
-import { formatTime, GeminiError, refineTags, getApiKey, getModel, listModels, pickModel, setApiKey, setModel, summarizeVideo, type AiSummary } from './lib/gemini';
+import { describeMoment, formatTime, GeminiError, refineTags, getApiKey, getModel, listModels, pickModel, setApiKey, setModel, summarizeVideo, type AiSummary } from './lib/gemini';
 import { runQueue } from './lib/aiqueue';
+import { activeCheckpoints, addCheckpoint, needsMemo, parseTime, pendingMemos, removeCheckpoint, updateCheckpoint, type Checkpoint } from './lib/checkpoints';
+import { createPlayer, type Player } from './lib/player';
 
 // ---- 状態 ----
 let lib: Library = {};
@@ -81,7 +83,7 @@ function render() {
   const searchInput = h('input', {
     type: 'search',
     class: 'search',
-    placeholder: 'タイトル・タグ・メモ・チャンネル名で検索（スペースでAND、-語で除外）',
+    placeholder: 'タイトル・タグ・メモ・チェック・チャンネル名で検索（スペースでAND、-語で除外）',
     value: query,
     'aria-label': '検索',
     oninput: (e) => {
@@ -146,14 +148,14 @@ function render() {
   const prev = document.activeElement;
   const hadFocus = prev instanceof HTMLInputElement && prev.classList.contains('search');
   const caret = hadFocus ? prev.selectionStart : null;
-  const openAi = new Set([...app.querySelectorAll<HTMLElement>('details.ai[open]')].map((d) => d.dataset.id));
+  const openAi = new Set([...app.querySelectorAll<HTMLElement>('details[data-id][open]')].map((d) => `${d.className}:${d.dataset.id}`));
   app.replaceChildren(header, folderBar(), tagBar, list, footer());
   if (hadFocus) {
     searchInput.focus();
     if (caret !== null) searchInput.setSelectionRange(caret, caret);
   }
   renderList(shown);
-  for (const d of app.querySelectorAll<HTMLDetailsElement>('details.ai')) if (openAi.has(d.dataset.id)) d.open = true;
+  for (const d of app.querySelectorAll<HTMLDetailsElement>('details[data-id]')) if (openAi.has(`${d.className}:${d.dataset.id}`)) d.open = true;
 
   function renderList(precomputed?: SearchHit[]) {
     const items = precomputed ?? runSearch();
@@ -294,6 +296,7 @@ function card(v: Video, snippet?: Snippet) {
         ),
       snippet ? snippetView(snippet) : null,
       v.memo && h('p', { class: 'memo' }, v.memo),
+      checkpointSection(v),
       v.ai ? aiSection(v, v.ai) : v.aiError ? h('p', { class: 'ai-error' }, `⚠ AI要約できませんでした：${v.aiError}`) : null,
       h(
         'div',
@@ -307,6 +310,7 @@ function card(v: Video, snippet?: Snippet) {
               aiBusy.has(v.id) ? '要約中…' : v.ai ? '再要約' : 'AI要約',
             )
           : null,
+        v.status !== 'dead' && h('button', { onclick: () => openWatch(v.id), title: 'アプリの中で再生し、大事な場面で「チェック」を押せます' }, '▶ 見ながらチェック'),
         !v.inbox && h('button', { onclick: () => openEditDialog(v) }, '編集'),
         !v.inbox && h('button', { class: 'danger', onclick: () => removeVideo(v) }, '削除'),
       ),
@@ -358,6 +362,236 @@ async function decideInbox(ids: string[], keep: boolean) {
   await persist();
   render();
   if (ids.length > 1) toast(keep ? `${ids.length} 件を一覧に残しました。` : `${ids.length} 件を消しました。`);
+}
+
+// ---- チェックポイント（見ながら「チェック」） ----
+
+/** 開いている視聴画面。一覧の描き直しで再生が止まらないよう、#app の外に置く */
+let watching: { refresh: () => void; say: (message: string) => void } | null = null;
+let memoRunning = false;
+let memoTimer: ReturnType<typeof setTimeout> | undefined;
+/** 混雑・上限のとき、次に試すまでの時間。失敗が続くほど延ばす（1分あたりの上限なら1分強で回復する） */
+const MEMO_RETRY_MS = 70_000;
+let memoRetryMs = MEMO_RETRY_MS;
+
+function checkpointsChanged() {
+  watching?.refresh();
+  render();
+}
+
+function memoView(c: Checkpoint) {
+  const waiting = needsMemo(c);
+  const text = c.memo || (c.error ? '' : waiting ? (getApiKey() ? 'メモを作成しています…' : '（メモなし）') : '（メモなし）');
+  return h(
+    'span',
+    { class: 'cp-memo' },
+    text,
+    waiting && c.memo && getApiKey() ? h('small', {}, ' 仮のメモ・詳しいメモを作成中…') : null,
+    c.error ? h('small', { class: 'cp-error' }, ` ⚠ 自動メモを作れませんでした：${c.error}`) : null,
+  );
+}
+
+function checkpointSection(v: Video) {
+  const list = activeCheckpoints(v);
+  if (list.length === 0) return null;
+  return h(
+    'details',
+    { class: 'cps', 'data-id': v.id },
+    h('summary', {}, `✔ チェック ${list.length} か所`),
+    h(
+      'ol',
+      {},
+      ...list.map((c) =>
+        h('li', {}, h('button', { class: 'cp-time', onclick: () => openWatch(v.id, c.t), title: 'この場面から見る' }, formatTime(c.t)), memoView(c)),
+      ),
+    ),
+  );
+}
+
+function openWatch(id: string, start = 0) {
+  if (watching) return;
+  let player: Player | undefined;
+  let ready = false;
+  let closed = false;
+  const video = () => lib[id];
+  const url = (t: number) => `${lib[id].url}&t=${Math.floor(t)}s`;
+
+  const host = h('div', {});
+  const stage = h('div', { class: 'watch-stage' }, host);
+  const status = h('p', { class: 'watch-status', 'aria-live': 'polite' }, 'プレーヤーを読み込んでいます…');
+  const list = h('ol', { class: 'cp-list' });
+  const checkBtn = h('button', { class: 'primary check-btn', disabled: true, onclick: () => player && void check(player.getCurrentTime(), player.getDuration()) }, '✔ チェック');
+
+  // 埋め込み再生できない動画でも、時刻を入れてチェックできるようにする
+  const timeInput = h('input', { inputmode: 'text', placeholder: '例 4:05', 'aria-label': 'チェックする時刻' });
+  const manual = h(
+    'form',
+    {
+      class: 'watch-manual',
+      hidden: true,
+      onsubmit: (e) => {
+        e.preventDefault();
+        const t = parseTime(timeInput.value);
+        if (t === undefined) return void (status.textContent = '時刻は「4:05」のように入力してください。');
+        timeInput.value = '';
+        void check(t);
+      },
+    },
+    h('a', { href: lib[id].url, target: '_blank', rel: 'noopener noreferrer' }, 'YouTubeで開く'),
+    timeInput,
+    h('button', { type: 'submit' }, 'この時刻をチェック'),
+  );
+
+  const dlg = h(
+    'dialog',
+    { class: 'watch', 'aria-label': '見ながらチェック' },
+    h('div', { class: 'watch-head' }, h('strong', {}, lib[id].title || id), h('button', { onclick: () => dlg.close() }, '✕ 閉じる')),
+    h('div', { class: 'watch-main' }, stage, h('div', { class: 'watch-side' }, checkBtn, status, manual, list)),
+  );
+
+  async function check(t: number, duration?: number) {
+    const cur = video();
+    if (!cur || cur.deletedAt) return;
+    const next = addCheckpoint(cur, { id: newId(), t, duration, now: Date.now() });
+    if (!next) {
+      status.textContent = `${formatTime(Math.floor(t))} はチェック済みです。`;
+      return;
+    }
+    lib[id] = next;
+    status.textContent = `${formatTime(Math.floor(t))} をチェックしました。` + (getApiKey() ? '' : '「⚙ 設定」でGeminiのAPIキーを登録すると、メモが自動で付きます。');
+    checkpointsChanged();
+    await persist();
+    void runMemoQueue();
+  }
+
+  const edit = async (c: Checkpoint) => {
+    const memo = prompt(`${formatTime(c.t)} のメモ`, c.memo);
+    if (memo === null) return;
+    lib[id] = updateCheckpoint(video(), c.id, { memo: memo.trim(), source: 'user', error: undefined }, Date.now());
+    checkpointsChanged();
+    await persist();
+  };
+  const remove = async (c: Checkpoint) => {
+    if (!confirm(`${formatTime(c.t)} のチェックを削除しますか？`)) return;
+    lib[id] = removeCheckpoint(video(), c.id, Date.now());
+    checkpointsChanged();
+    await persist();
+  };
+  const retry = async (c: Checkpoint) => {
+    lib[id] = updateCheckpoint(video(), c.id, { error: undefined }, Date.now());
+    checkpointsChanged();
+    await persist();
+    void runMemoQueue();
+  };
+
+  function refresh() {
+    if (!video() || video().deletedAt) return dlg.close();
+    const cps = activeCheckpoints(video());
+    list.replaceChildren(
+      ...cps.map((c) =>
+        h(
+          'li',
+          {},
+          ready
+            ? h('button', { class: 'cp-time', title: 'この場面へ移動', onclick: () => (player?.seekTo(c.t, true), player?.playVideo()) }, formatTime(c.t))
+            : h('a', { class: 'cp-time', href: url(c.t), target: '_blank', rel: 'noopener noreferrer' }, formatTime(c.t)),
+          memoView(c),
+          h(
+            'span',
+            { class: 'cp-actions' },
+            c.error && getApiKey() ? h('button', { class: 'linklike', onclick: () => void retry(c) }, '再試行') : null,
+            h('button', { class: 'linklike', onclick: () => void edit(c) }, '編集'),
+            h('button', { class: 'linklike', onclick: () => void remove(c) }, '削除'),
+          ),
+        ),
+      ),
+    );
+  }
+
+  const failed = (message: string) => {
+    if (closed) return;
+    ready = false;
+    checkBtn.disabled = true;
+    status.textContent = `${message} YouTubeで見ながら、時刻を入力してチェックできます。`;
+    manual.hidden = false;
+    refresh();
+  };
+
+  dlg.addEventListener('close', () => {
+    closed = true;
+    watching = null;
+    player?.destroy();
+    dlg.remove();
+  });
+  document.body.append(dlg);
+  watching = { refresh, say: (m) => (status.textContent = m) };
+  refresh();
+  dlg.showModal();
+  createPlayer(host, {
+    videoId: id,
+    start,
+    onReady: () => {
+      if (closed) return;
+      ready = true;
+      checkBtn.disabled = false;
+      status.textContent = '大事だと思った場面で「チェック」を押してください。';
+      refresh();
+    },
+    onError: failed,
+  })
+    .then((p) => {
+      player = p;
+      if (closed) p.destroy();
+    })
+    .catch((e) => failed(e instanceof Error ? e.message : String(e)));
+}
+
+/** 自動メモを1つずつ作る。混雑や無料枠の上限で止まった分は残しておき、次の機会に続ける */
+async function runMemoQueue() {
+  if (memoRunning || !getApiKey()) return;
+  memoRunning = true;
+  clearTimeout(memoTimer);
+  try {
+    for (let next = pendingMemos(lib)[0]; next; next = pendingMemos(lib)[0]) {
+      const { videoId, id } = next;
+      const c = lib[videoId].checkpoints!.find((x) => x.id === id)!;
+      let patch: Partial<Checkpoint>;
+      try {
+        const model = await ensureModel();
+        patch = { memo: await describeMoment(lib[videoId], c, getApiKey(), model), source: 'ai' };
+        memoRetryMs = MEMO_RETRY_MS;
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        const permanent = e instanceof GeminiError && (e.kind === 'video' || e.kind === 'other');
+        if (!permanent) {
+          // 視聴画面の上には通知が出ないので、画面の中に表示する
+          const notice = `チェックは保存済みです。メモはあとで自動で作ります（${msg}）`;
+          if (watching) watching.say(notice);
+          else toast(notice, 'memo');
+          if (!(e instanceof GeminiError && e.kind === 'auth')) {
+            memoTimer = setTimeout(() => void runMemoQueue(), memoRetryMs);
+            memoRetryMs = Math.min(memoRetryMs * 2, 60 * 60 * 1000);
+          }
+          return;
+        }
+        patch = { error: msg };
+      }
+      // 待っている間に自分でメモを書いたり削除したりしていたら、そちらを優先する
+      const cur = lib[videoId]?.checkpoints?.find((x) => x.id === id);
+      if (cur && needsMemo(cur)) {
+        lib[videoId] = updateCheckpoint(lib[videoId], id, patch, Date.now());
+        await persist();
+        checkpointsChanged();
+      }
+    }
+  } finally {
+    memoRunning = false;
+  }
+}
+
+/** 前回作れなかったメモの続き。無料枠を使い切って休止中なら、再開時刻まで待つ */
+function resumeMemos() {
+  if (pausedUntil() <= Date.now()) void runMemoQueue();
 }
 
 // ---- AI要約 ----
@@ -1457,9 +1691,12 @@ folders = await loadFolders();
 if (stripTombstones(lib) + requeueTransientErrors() + cleanupAiTags(lib, refineTags, Date.now()) > 0) await persist();
 await ensureConsent();
 render();
+resumeMemos();
 maybeAutoSummarize();
 void refreshStale().then(classifyPending);
 // スマホでアプリに戻ってきたとき（再開時刻を過ぎていれば）続きを始める
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') maybeAutoSummarize();
+  if (document.visibilityState !== 'visible') return;
+  resumeMemos();
+  maybeAutoSummarize();
 });
